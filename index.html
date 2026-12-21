@@ -584,6 +584,34 @@
     .slide-in-from-right-4 {
       animation-name: slide-in-from-right;
     }
+
+    /* ══ PLANNEX DESKTOP PERFORMANCE MODE (Low-CPU / Zero-Fan) ══
+       Eliminates continuous 60 FPS Gaussian blur recompositing and idle
+       infinite decorative animations that spike CPU on integrated GPUs. */
+    .backdrop-blur,
+    .backdrop-blur-sm,
+    .backdrop-blur-md,
+    .backdrop-blur-lg,
+    .backdrop-blur-xl,
+    .backdrop-blur-2xl,
+    .backdrop-blur-3xl {
+      -webkit-backdrop-filter: none !important;
+      backdrop-filter: none !important;
+    }
+
+    .blur-2xl,
+    .blur-3xl,
+    [class*="blur-["] {
+      filter: none !important;
+      opacity: 0.06 !important;
+      pointer-events: none;
+    }
+
+    .animate-pulse,
+    .animate-ping,
+    .animate-bounce {
+      animation: none !important;
+    }
   </style>
   <script type="importmap">
 {

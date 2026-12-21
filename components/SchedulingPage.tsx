@@ -1697,7 +1697,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 simopsRecords,
                 mapTasks,
             });
-        }, 300);
+        }, 1200);
         return () => { if (stateChangePendingRef.current) clearTimeout(stateChangePendingRef.current); };
     }, [tasks, pdrItems, shutdownParams, currentFile, filters, dailyDurationLimit, shiftStartTime, onStateChange, internalEvaluationData, costData, costHubEntries, scaffoldingRecords, handlingRecords, permitRecords, simopsRecords, mapTasks]);
 
@@ -3649,7 +3649,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
     };
 
     const calculationResults = useMemo(() => {
-        if (!tasks || !shutdownParams) return undefined;
+        if (step !== 'dashboard' || !tasks || !shutdownParams) return undefined;
 
         // The calculateSchedule function expects AppParameters, but we have ShutdownParams.
         // We'll construct a compatible AppParameters object.
@@ -3667,7 +3667,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
         };
 
         return calculateSchedule(tasks, appParamsForCalc, costData);
-    }, [tasks, shutdownParams, costData]);
+    }, [step, tasks, shutdownParams, costData]);
 
     const renderCell = (task: SchedulingTaskData, columnKey: string): React.ReactNode => {
         const val = task[columnKey as keyof SchedulingTaskData];

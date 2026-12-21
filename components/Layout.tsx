@@ -268,16 +268,22 @@ const Header: React.FC<{
 
     useEffect(() => {
         if (isAuthenticated && user) {
-            // Initial fetch
-            const initUser = getMockUserById(user.id);
-            if (initUser) setNotifications(initUser.notifications || []);
-
-            const interval = setInterval(() => {
+            const syncNotifs = () => {
+                if (typeof document !== 'undefined' && document.hidden) return;
                 const freshUser = getMockUserById(user.id);
-                if (freshUser) {
-                    setNotifications(freshUser.notifications || []);
-                }
-            }, 3000);
+                if (!freshUser) return;
+                const nextList = freshUser.notifications || [];
+                setNotifications(prev => {
+                    if (prev.length === nextList.length) {
+                        const same = prev.every((item, idx) => item.id === nextList[idx]?.id && item.read === nextList[idx]?.read);
+                        if (same) return prev;
+                    }
+                    return nextList;
+                });
+            };
+
+            syncNotifs();
+            const interval = setInterval(syncNotifs, 30000);
             return () => clearInterval(interval);
         }
     }, [isAuthenticated, user]);

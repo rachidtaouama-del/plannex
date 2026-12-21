@@ -618,30 +618,44 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
         for (let t = minDate; t <= maxDate + resMs; t += resMs) timeline.push(t);
         const safe = timeline.slice(0, 800);
 
+        // O(N log N + T) two-pointer sweep instead of O(800 * N) nested filters
+        const byStart = enriched
+            .filter(i => i.taskStartTs !== null)
+            .sort((a, b) => (a.taskStartTs as number) - (b.taskStartTs as number));
+        const byDelivery = enriched
+            .filter(i => i.deliveryTs !== null)
+            .sort((a, b) => (a.deliveryTs as number) - (b.deliveryTs as number));
+
+        let startIdx = 0;
+        let delivIdx = 0;
+        let required = 0;
+        let planned = 0;
+        let readyCount = 0;
+        const runningStatusCounts: Record<string, number> = {};
+        logisticsCards.forEach(c => { runningStatusCounts[c.id] = 0; });
+
         return safe.map(ts => {
+            while (startIdx < byStart.length && (byStart[startIdx].taskStartTs as number) <= ts) {
+                const item = byStart[startIdx++];
+                required++;
+                const st = normalizeStatus(item.status);
+                runningStatusCounts[st] = (runningStatusCounts[st] || 0) + 1;
+                if (item.readiness === 1) readyCount++;
+            }
+            while (delivIdx < byDelivery.length && (byDelivery[delivIdx].deliveryTs as number) <= ts) {
+                delivIdx++;
+                planned++;
+            }
+
             const dateStr = timeResolution < 24
                 ? new Date(ts).toLocaleString('fr-FR', { day: '2-digit', hour: '2-digit' }) + 'h'
                 : new Date(ts).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
 
-            // ALL linked items at this point in time (demand)
-            const linked = enriched.filter(i => i.taskStartTs !== null && i.taskStartTs <= ts);
-            const planned = enriched.filter(i => i.deliveryTs !== null && i.deliveryTs <= ts).length;
-
-            const statusCounts: Record<string, number> = {};
-            logisticsCards.forEach(c => { statusCounts[c.id] = 0; });
-            linked.forEach(i => {
-                const st = normalizeStatus(i.status);
-                statusCounts[st] = (statusCounts[st] || 0) + 1;
-            });
-
-            const required = linked.length;
-            // readyCount = items with readiness===1 (strict — reflects live toggle)
-            const readyCount = linked.filter(i => i.readiness === 1).length;
             const shortage = required > planned ? required - planned : 0;
 
             return {
                 ts, dateLabel: dateStr,
-                ...statusCounts,
+                ...runningStatusCounts,
                 'Planned Supply': planned,
                 'Total Demand': required,
                 'Ready Parts': readyCount,
