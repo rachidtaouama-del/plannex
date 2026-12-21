@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell, Line, ComposedChart, LabelList, Label, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar } from 'recharts';
 import { SchedulingTaskData, ShutdownParams } from '../types';
+import { getUniquePermitNames, taskHasPermit, getPermitVisual } from '../services/permitUtils';
 
 interface AdvancedKPIsProps {
     tasks: SchedulingTaskData[];
@@ -170,43 +171,32 @@ export const AdvancedKPIs: React.FC<AdvancedKPIsProps> = ({ tasks, shutdownParam
         return Object.entries(stats).map(([name, value]) => ({ name, HH: Number(value.toFixed(1)) })).sort((a, b) => b.HH - a.HH);
     }, [tasks]);
 
-    // KPI 9: REQUIREMENTS per discipline — all 10 prérequis
+    // Dynamic permit names across all tasks (100% flexible)
+    const dynamicPermitNames = useMemo(() => getUniquePermitNames(tasks), [tasks]);
+
+    // KPI 9: REQUIREMENTS per discipline — dynamic permits + Spare Part, Échafaudage, Manutention, THR
     const requirementsByDiscipline = useMemo(() => {
-        const stats: Record<string, {
-            sparePart: number, scaf: number, hand: number,
-            handPermit: number, heightPermit: number, hotWork: number,
-            confined: number, excavation: number, workInstruction: number, safetyRisk: number
-        }> = {};
+        const stats: Record<string, Record<string, number>> = {};
         tasks.forEach(t => {
             const d = t.DISCIPLINE || 'Sans Discipline';
-            if (!stats[d]) stats[d] = { sparePart: 0, scaf: 0, hand: 0, handPermit: 0, heightPermit: 0, hotWork: 0, confined: 0, excavation: 0, workInstruction: 0, safetyRisk: 0 };
-            if (t.pdrItems && t.pdrItems.length > 0) stats[d].sparePart++;
-            if (t['Scaffolding Required'] === 1) stats[d].scaf++;
-            if (t['Handling required'] === 1) stats[d].hand++;
-            // Permits — use single flag to avoid double-counting
-            if (t.permisPenetration === 1 || t['permis Penetration'] === 1) stats[d].handPermit++;
-            if (t.permisTravailHauteur === 1 || t['permis Travail Hauteur'] === 1) stats[d].heightPermit++;
-            if (t.permisFeu === 1 || t['permis Feu'] === 1) stats[d].hotWork++;
-            if (t.permisLevage === 1 || t['permis Levage'] === 1) stats[d].confined++;
-            if (t.permisExcavation === 1 || t['permis Excavation'] === 1) stats[d].excavation++;
-            if (t['THR'] === 1 || t['COMMENTAIRE HSE'] === 1) stats[d].workInstruction++;
-            if (t['MO Required'] === 1) stats[d].safetyRisk++;
+            if (!stats[d]) {
+                stats[d] = { 'Spare Part': 0, 'Échafaudage': 0, 'Manutention': 0, 'THR': 0 };
+                dynamicPermitNames.forEach(pn => { stats[d][pn] = 0; });
+            }
+            if (t.pdrItems && t.pdrItems.length > 0) stats[d]['Spare Part']++;
+            if (t['Scaffolding Required'] === 1) stats[d]['Échafaudage']++;
+            if (t['Handling required'] === 1) stats[d]['Manutention']++;
+            if (t['THR'] === 1 || t['COMMENTAIRE HSE'] === 1) stats[d]['THR']++;
+            dynamicPermitNames.forEach(pn => {
+                if (taskHasPermit(t, pn)) stats[d][pn]++;
+            });
         });
 
         return Object.entries(stats).map(([name, s]) => ({
             name,
-            'Spare Part': s.sparePart,
-            Échafaudage: s.scaf,
-            Manutention: s.hand,
-            'Permis Pénétration': s.handPermit,
-            'Travail Hauteur': s.heightPermit,
-            'Travail à Feu': s.hotWork,
-            Levage: s.confined,
-            Excavation: s.excavation,
-            'Instruction Travail': s.workInstruction,
-            'Éval. Risque': s.safetyRisk,
+            ...s,
         }));
-    }, [tasks]);
+    }, [tasks, dynamicPermitNames]);
 
     // KPI 10: SOMME DE DUREE FOR EACH DISCIPLINE
     const durationByDiscipline = useMemo(() => {
@@ -293,16 +283,14 @@ export const AdvancedKPIs: React.FC<AdvancedKPIsProps> = ({ tasks, shutdownParam
         }).sort((a, b) => b.Taches - a.Taches).slice(0, 15);
     }, [tasks]);
 
-    // KPI 15: PREPARATIFS & THR & SCAFFOLDING & HANDLING & PERMITS
+    // KPI 15: PREPARATIFS & THR & SCAFFOLDING & HANDLING & DYNAMIC PERMITS
     const {
         prepCount, prepPct, thrCount, thrPct, scafCount, scafPct, handCount, handPct,
-        pthCount, pthPct, pfCount, pfPct, ppCount, ppPct, plCount, plPct, peCount, pePct,
         prepByType, thrByType, scafByType, handByType,
-        pthByType, pfByType, ppByType, plByType, peByType,
+        dynamicPermitAnalytics,
         pdrItemsCount, pdrByType
     } = useMemo(() => {
         let pCount = 0; let tCount = 0; let sCount = 0; let hCount = 0;
-        let pthCount = 0; let pfCount = 0; let ppCount = 0; let plCount = 0; let peCount = 0;
 
         // Deduplicate PDR items globally by their unique ID
         const seenPdrIds = new Set<string | number>();
@@ -312,11 +300,9 @@ export const AdvancedKPIs: React.FC<AdvancedKPIsProps> = ({ tasks, shutdownParam
         const tTypes: Record<string, number> = {};
         const sTypes: Record<string, number> = {};
         const hTypes: Record<string, number> = {};
-        const pthTypes: Record<string, number> = {};
-        const pfTypes: Record<string, number> = {};
-        const ppTypes: Record<string, number> = {};
-        const plTypes: Record<string, number> = {};
-        const peTypes: Record<string, number> = {};
+
+        const permitCounts = new Map<string, { count: number; byType: Record<string, number> }>();
+        dynamicPermitNames.forEach(pn => permitCounts.set(pn, { count: 0, byType: {} }));
 
         tasks.forEach(t => {
             const hasPdr = t.pdrItems && t.pdrItems.length > 0;
@@ -324,12 +310,6 @@ export const AdvancedKPIs: React.FC<AdvancedKPIsProps> = ({ tasks, shutdownParam
             const isThr = (t['THR'] === 1 || t['COMMENTAIRE HSE'] === 1);
             const isScaf = t['Scaffolding Required'] === 1;
             const isHand = t['Handling required'] === 1;
-            // Use strict OR to avoid double-counting when both fields are set
-            const isPth = t.permisTravailHauteur === 1 || (!t.permisTravailHauteur && t['permis Travail Hauteur'] === 1);
-            const isPf = t.permisFeu === 1 || (!t.permisFeu && t['permis Feu'] === 1);
-            const isPp = t.permisPenetration === 1 || (!t.permisPenetration && t['permis Penetration'] === 1);
-            const isPl = t.permisLevage === 1 || (!t.permisLevage && t['permis Levage'] === 1);
-            const isPe = t.permisExcavation === 1 || (!t.permisExcavation && t['permis Excavation'] === 1);
 
             const rawType = String(t['Type de Maintenance'] || 'Non spécifié').trim();
             const mType = rawType.length > 0 ? (rawType.charAt(0).toUpperCase() + rawType.slice(1).toLowerCase()) : 'Non spécifié';
@@ -351,11 +331,14 @@ export const AdvancedKPIs: React.FC<AdvancedKPIsProps> = ({ tasks, shutdownParam
             if (isThr) { tCount++; tTypes[mType] = (tTypes[mType] || 0) + 1; }
             if (isScaf) { sCount++; sTypes[mType] = (sTypes[mType] || 0) + 1; }
             if (isHand) { hCount++; hTypes[mType] = (hTypes[mType] || 0) + 1; }
-            if (isPth) { pthCount++; pthTypes[mType] = (pthTypes[mType] || 0) + 1; }
-            if (isPf) { pfCount++; pfTypes[mType] = (pfTypes[mType] || 0) + 1; }
-            if (isPp) { ppCount++; ppTypes[mType] = (ppTypes[mType] || 0) + 1; }
-            if (isPl) { plCount++; plTypes[mType] = (plTypes[mType] || 0) + 1; }
-            if (isPe) { peCount++; peTypes[mType] = (peTypes[mType] || 0) + 1; }
+
+            dynamicPermitNames.forEach(pn => {
+                if (taskHasPermit(t, pn)) {
+                    const entry = permitCounts.get(pn)!;
+                    entry.count++;
+                    entry.byType[mType] = (entry.byType[mType] || 0) + 1;
+                }
+            });
         });
 
         const total = tasks.length || 1;
@@ -364,24 +347,25 @@ export const AdvancedKPIs: React.FC<AdvancedKPIsProps> = ({ tasks, shutdownParam
             thrCount: tCount, thrPct: (tCount / total) * 100,
             scafCount: sCount, scafPct: (sCount / total) * 100,
             handCount: hCount, handPct: (hCount / total) * 100,
-            pthCount, pthPct: (pthCount / total) * 100,
-            pfCount, pfPct: (pfCount / total) * 100,
-            ppCount, ppPct: (ppCount / total) * 100,
-            plCount, plPct: (plCount / total) * 100,
-            peCount, pePct: (peCount / total) * 100,
             prepByType: Object.entries(pTypes).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value),
             thrByType: Object.entries(tTypes).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value),
             scafByType: Object.entries(sTypes).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value),
             handByType: Object.entries(hTypes).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value),
-            pthByType: Object.entries(pthTypes).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value),
-            pfByType: Object.entries(pfTypes).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value),
-            ppByType: Object.entries(ppTypes).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value),
-            plByType: Object.entries(plTypes).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value),
-            peByType: Object.entries(peTypes).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value),
+            dynamicPermitAnalytics: dynamicPermitNames.map((name, idx) => {
+                const entry = permitCounts.get(name)!;
+                const visual = getPermitVisual(name, idx);
+                return {
+                    name,
+                    count: entry.count,
+                    pct: (entry.count / total) * 100,
+                    color: visual.hex,
+                    byType: Object.entries(entry.byType).map(([n, value]) => ({ name: n, value })).sort((a, b) => b.value - a.value),
+                };
+            }),
             pdrItemsCount: seenPdrIds.size,
             pdrByType: Object.entries(pdrTypeStats).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value)
         };
-    }, [tasks]);
+    }, [tasks, dynamicPermitNames]);
 
     // State for Famille — Équipes & Personnes
     const [familleSearch, setFamilleSearch] = useState('');
@@ -631,13 +615,8 @@ export const AdvancedKPIs: React.FC<AdvancedKPIsProps> = ({ tasks, shutdownParam
                         { key: 'Spare Part', label: 'Spare Part' },
                         { key: 'Échafaudage', label: 'Échafaudage' },
                         { key: 'Manutention', label: 'Manutention' },
-                        { key: 'Permis Pénétration', label: 'P.Pénétration' },
-                        { key: 'Travail Hauteur', label: 'P.Hauteur' },
-                        { key: 'Travail à Feu', label: 'P.Feu' },
-                        { key: 'Levage', label: 'P.Levage' },
-                        { key: 'Excavation', label: 'P.Excavation' },
-                        { key: 'Instruction Travail', label: 'Instr.Travail' },
-                        { key: 'Éval. Risque', label: 'Éval.Risque' },
+                        { key: 'THR', label: 'THR' },
+                        ...dynamicPermitNames.map(pn => ({ key: pn, label: pn })),
                     ]}
                 >
                     <ResponsiveContainer width="100%" height="100%">
@@ -669,13 +648,16 @@ export const AdvancedKPIs: React.FC<AdvancedKPIsProps> = ({ tasks, shutdownParam
                             <Bar dataKey="Spare Part" stackId="a" fill="#0ea5e9" radius={[0, 0, 0, 0]} />
                             <Bar dataKey="Échafaudage" stackId="a" fill="#10b981" radius={[0, 0, 0, 0]} />
                             <Bar dataKey="Manutention" stackId="a" fill="#f59e0b" radius={[0, 0, 0, 0]} />
-                            <Bar dataKey="Permis Pénétration" stackId="a" fill="#8b5cf6" radius={[0, 0, 0, 0]} />
-                            <Bar dataKey="Travail Hauteur" stackId="a" fill="#ef4444" radius={[0, 0, 0, 0]} />
-                            <Bar dataKey="Travail à Feu" stackId="a" fill="#f97316" radius={[0, 0, 0, 0]} />
-                            <Bar dataKey="Levage" stackId="a" fill="#14b8a6" radius={[0, 0, 0, 0]} />
-                            <Bar dataKey="Excavation" stackId="a" fill="#d946ef" radius={[0, 0, 0, 0]} />
-                            <Bar dataKey="Instruction Travail" stackId="a" fill="#3b82f6" radius={[0, 0, 0, 0]} />
-                            <Bar dataKey="Éval. Risque" stackId="a" fill="#f43f5e" radius={[4, 4, 0, 0]} />
+                            <Bar dataKey="THR" stackId="a" fill="#f43f5e" radius={[0, 0, 0, 0]} />
+                            {dynamicPermitNames.map((pn, idx) => (
+                                <Bar
+                                    key={pn}
+                                    dataKey={pn}
+                                    stackId="a"
+                                    fill={getPermitVisual(pn, idx).hex}
+                                    radius={idx === dynamicPermitNames.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]}
+                                />
+                            ))}
                         </BarChart>
                     </ResponsiveContainer>
                 </KpiCardExpert>
@@ -1046,185 +1028,46 @@ export const AdvancedKPIs: React.FC<AdvancedKPIsProps> = ({ tasks, shutdownParam
                     </div>
                 </KpiCardExpert>
 
-                {/* ROW 8: PERMITS KPIs */}
-                <KpiCardExpert
-                    title="Analyse Permis Levage"
-                    showTable={showTable}
-                    data={plByType}
-                    columns={[{ key: 'name', label: 'Type' }, { key: 'value', label: 'Tâches' }]}
-                >
-                    <div className="flex flex-col h-full w-full">
-                        <div className="flex justify-around items-center mb-4 bg-slate-900/50 rounded-xl p-4 border border-slate-700/50">
-                            <div className="text-center">
-                                <p className="text-slate-400 text-[10px] uppercase tracking-wider font-bold mb-1">Total P. Levage</p>
-                                <p className="text-2xl font-black text-blue-500">{plCount}</p>
+                {/* ROW 8: DYNAMIC PERMITS KPIs (100% flexible — auto-generates 1 card per permit in project) */}
+                {dynamicPermitAnalytics.map((perm, pIdx) => (
+                    <KpiCardExpert
+                        key={perm.name}
+                        title={`Analyse ${perm.name}`}
+                        showTable={showTable}
+                        data={perm.byType}
+                        columns={[{ key: 'name', label: 'Type' }, { key: 'value', label: 'Tâches' }]}
+                    >
+                        <div className="flex flex-col h-full w-full">
+                            <div className="flex justify-around items-center mb-4 bg-slate-900/50 rounded-xl p-4 border border-slate-700/50">
+                                <div className="text-center">
+                                    <p className="text-slate-400 text-[10px] uppercase tracking-wider font-bold mb-1 truncate max-w-[140px]">Total {perm.name}</p>
+                                    <p className="text-2xl font-black" style={{ color: perm.color }}>{perm.count}</p>
+                                </div>
+                                <div className="w-px h-10 bg-slate-700"></div>
+                                <div className="text-center">
+                                    <p className="text-slate-400 text-[10px] uppercase tracking-wider font-bold mb-1">% du Global</p>
+                                    <p className="text-2xl font-black" style={{ color: perm.color, opacity: 0.85 }}>{perm.pct.toFixed(1)}%</p>
+                                </div>
                             </div>
-                            <div className="w-px h-10 bg-slate-700"></div>
-                            <div className="text-center">
-                                <p className="text-slate-400 text-[10px] uppercase tracking-wider font-bold mb-1">% du Global</p>
-                                <p className="text-2xl font-black text-blue-400">{plPct.toFixed(1)}%</p>
-                            </div>
-                        </div>
-                        <div className="flex-grow min-h-[200px]">
-                            <ResponsiveContainer width="100%" height="100%">
-                                <BarChart data={plByType} margin={{ top: 20 }}>
-                                    <XAxis dataKey="name" stroke="#64748b" tick={{ fontSize: 10, fill: '#cbd5e1' }} axisLine={false} tickLine={false} />
-                                    <YAxis hide />
-                                    <RechartsTooltip content={<CustomTooltip />} cursor={{ fill: '#1e293b' }} />
-                                    {showLegend && <Legend wrapperStyle={{ fontSize: '11px' }} />}
-                                    <Bar dataKey="value" fill="#3b82f6" radius={[4, 4, 0, 0]} maxBarSize={40}>
-                                        {plByType.map((entry, index) => (
-                                            <Cell key={`cell-${index}`} fill={COLORS[(index + 4) % COLORS.length]} />
-                                        ))}
-                                        {showLabels && <LabelList dataKey="value" position="top" fill="#e2e8f0" fontSize={11} />}
-                                    </Bar>
-                                </BarChart>
-                            </ResponsiveContainer>
-                        </div>
-                    </div>
-                </KpiCardExpert>
-
-                <KpiCardExpert
-                    title="Analyse Permis Travail Hauteur"
-                    showTable={showTable}
-                    data={pthByType}
-                    columns={[{ key: 'name', label: 'Type' }, { key: 'value', label: 'Tâches' }]}
-                >
-                    <div className="flex flex-col h-full w-full">
-                        <div className="flex justify-around items-center mb-4 bg-slate-900/50 rounded-xl p-4 border border-slate-700/50">
-                            <div className="text-center">
-                                <p className="text-slate-400 text-[10px] uppercase tracking-wider font-bold mb-1">Total P. Hauteur</p>
-                                <p className="text-2xl font-black text-red-500">{pthCount}</p>
-                            </div>
-                            <div className="w-px h-10 bg-slate-700"></div>
-                            <div className="text-center">
-                                <p className="text-slate-400 text-[10px] uppercase tracking-wider font-bold mb-1">% du Global</p>
-                                <p className="text-2xl font-black text-red-400">{pthPct.toFixed(1)}%</p>
+                            <div className="flex-grow min-h-[200px]">
+                                <ResponsiveContainer width="100%" height="100%">
+                                    <BarChart data={perm.byType} margin={{ top: 20 }}>
+                                        <XAxis dataKey="name" stroke="#64748b" tick={{ fontSize: 10, fill: '#cbd5e1' }} axisLine={false} tickLine={false} />
+                                        <YAxis hide />
+                                        <RechartsTooltip content={<CustomTooltip />} cursor={{ fill: '#1e293b' }} />
+                                        {showLegend && <Legend wrapperStyle={{ fontSize: '11px' }} />}
+                                        <Bar dataKey="value" fill={perm.color} radius={[4, 4, 0, 0]} maxBarSize={40}>
+                                            {perm.byType.map((_, index) => (
+                                                <Cell key={`cell-${index}`} fill={COLORS[(index + pIdx) % COLORS.length]} />
+                                            ))}
+                                            {showLabels && <LabelList dataKey="value" position="top" fill="#e2e8f0" fontSize={11} />}
+                                        </Bar>
+                                    </BarChart>
+                                </ResponsiveContainer>
                             </div>
                         </div>
-                        <div className="flex-grow min-h-[200px]">
-                            <ResponsiveContainer width="100%" height="100%">
-                                <BarChart data={pthByType} layout="vertical" margin={{ top: 5, right: 40, left: 10, bottom: 5 }}>
-                                    <XAxis type="number" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8' }} />
-                                    <YAxis dataKey="name" type="category" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#cbd5e1' }} width={90} />
-                                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" vertical={true} horizontal={false} />
-                                    <RechartsTooltip content={<CustomTooltip />} cursor={{ fill: '#1e293b' }} />
-                                    <Bar dataKey="value" radius={[0, 6, 6, 0]} maxBarSize={32}>
-                                        {pthByType.map((entry, index) => (
-                                            <Cell key={`cell-${index}`} fill={COLORS[(index + 3) % COLORS.length]} />
-                                        ))}
-                                        {showLabels && <LabelList dataKey="value" position="right" fill="#e2e8f0" fontSize={11} />}
-                                    </Bar>
-                                </BarChart>
-                            </ResponsiveContainer>
-                        </div>
-                    </div>
-                </KpiCardExpert>
-
-                <KpiCardExpert
-                    title="Analyse Permis Feu"
-                    showTable={showTable}
-                    data={pfByType}
-                    columns={[{ key: 'name', label: 'Type' }, { key: 'value', label: 'Tâches' }]}
-                >
-                    <div className="flex flex-col h-full w-full">
-                        <div className="flex justify-around items-center mb-4 bg-slate-900/50 rounded-xl p-4 border border-slate-700/50">
-                            <div className="text-center">
-                                <p className="text-slate-400 text-[10px] uppercase tracking-wider font-bold mb-1">Total P. Feu</p>
-                                <p className="text-2xl font-black text-orange-500">{pfCount}</p>
-                            </div>
-                            <div className="w-px h-10 bg-slate-700"></div>
-                            <div className="text-center">
-                                <p className="text-slate-400 text-[10px] uppercase tracking-wider font-bold mb-1">% du Global</p>
-                                <p className="text-2xl font-black text-orange-400">{pfPct.toFixed(1)}%</p>
-                            </div>
-                        </div>
-                        <div className="flex-grow min-h-[200px]">
-                            <ResponsiveContainer width="100%" height="100%">
-                                <BarChart data={pfByType} layout="vertical" margin={{ top: 10, right: 30, left: 10, bottom: 0 }}>
-                                    <XAxis type="number" hide />
-                                    <YAxis dataKey="name" type="category" stroke="#64748b" tick={{ fontSize: 10, fill: '#cbd5e1' }} axisLine={false} tickLine={false} width={80} />
-                                    <RechartsTooltip content={<CustomTooltip />} cursor={{ fill: '#1e293b' }} />
-                                    {showLegend && <Legend wrapperStyle={{ fontSize: '11px' }} />}
-                                    <Bar dataKey="value" fill="#f97316" radius={[0, 4, 4, 0]} maxBarSize={30}>
-                                        {pfByType.map((entry, index) => (
-                                            <Cell key={`cell-${index}`} fill={COLORS[(index + 2) % COLORS.length]} />
-                                        ))}
-                                        {showLabels && <LabelList dataKey="value" position="right" fill="#e2e8f0" fontSize={11} />}
-                                    </Bar>
-                                </BarChart>
-                            </ResponsiveContainer>
-                        </div>
-                    </div>
-                </KpiCardExpert>
-
-                <KpiCardExpert
-                    title="Analyse Permis Pénétration"
-                    showTable={showTable}
-                    data={ppByType}
-                    columns={[{ key: 'name', label: 'Type' }, { key: 'value', label: 'Tâches' }]}
-                >
-                    <div className="flex flex-col h-full w-full">
-                        <div className="flex justify-around items-center mb-4 bg-slate-900/50 rounded-xl p-4 border border-slate-700/50">
-                            <div className="text-center">
-                                <p className="text-slate-400 text-[10px] uppercase tracking-wider font-bold mb-1">Total P. Pénétration</p>
-                                <p className="text-2xl font-black text-purple-500">{ppCount}</p>
-                            </div>
-                            <div className="w-px h-10 bg-slate-700"></div>
-                            <div className="text-center">
-                                <p className="text-slate-400 text-[10px] uppercase tracking-wider font-bold mb-1">% du Global</p>
-                                <p className="text-2xl font-black text-purple-400">{ppPct.toFixed(1)}%</p>
-                            </div>
-                        </div>
-                        <div className="flex-grow min-h-[200px]">
-                            <ResponsiveContainer width="100%" height="100%">
-                                <PieChart>
-                                    <Pie data={ppByType} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius="80%" stroke="#0f172a" strokeWidth={2} label={showLabels ? { fill: '#e2e8f0', fontSize: 12, fontWeight: 'bold' } : false}>
-                                        {ppByType.map((entry, index) => (
-                                            <Cell key={`cell-${index}`} fill={COLORS[(index + 4) % COLORS.length]} />
-                                        ))}
-                                    </Pie>
-                                    <RechartsTooltip content={<CustomTooltip />} />
-                                    {showLegend && <Legend layout="vertical" align="right" verticalAlign="middle" wrapperStyle={{ fontSize: '11px' }} />}
-                                </PieChart>
-                            </ResponsiveContainer>
-                        </div>
-                    </div>
-                </KpiCardExpert>
-
-                <KpiCardExpert
-                    title="Analyse Permis Excavation"
-                    showTable={showTable}
-                    data={peByType}
-                    columns={[{ key: 'name', label: 'Type' }, { key: 'value', label: 'Tâches' }]}
-                >
-                    <div className="flex flex-col h-full w-full">
-                        <div className="flex justify-around items-center mb-4 bg-slate-900/50 rounded-xl p-4 border border-slate-700/50">
-                            <div className="text-center">
-                                <p className="text-slate-400 text-[10px] uppercase tracking-wider font-bold mb-1">Total P. Excavation</p>
-                                <p className="text-2xl font-black text-yellow-500">{peCount}</p>
-                            </div>
-                            <div className="w-px h-10 bg-slate-700"></div>
-                            <div className="text-center">
-                                <p className="text-slate-400 text-[10px] uppercase tracking-wider font-bold mb-1">% du Global</p>
-                                <p className="text-2xl font-black text-yellow-400">{pePct.toFixed(1)}%</p>
-                            </div>
-                        </div>
-                        <div className="flex-grow min-h-[200px]">
-                            <ResponsiveContainer width="100%" height="100%">
-                                <PieChart>
-                                    <Pie data={peByType} dataKey="value" nameKey="name" cx="50%" cy="80%" startAngle={180} endAngle={0} innerRadius="60%" outerRadius="100%" stroke="#0f172a" strokeWidth={2} paddingAngle={2} label={showLabels ? { fill: '#e2e8f0', fontSize: 12, fontWeight: 'bold' } : false}>
-                                        {peByType.map((entry, index) => (
-                                            <Cell key={`cell-${index}`} fill={COLORS[(index + 1) % COLORS.length]} />
-                                        ))}
-                                    </Pie>
-                                    <RechartsTooltip content={<CustomTooltip />} />
-                                    {showLegend && <Legend layout="vertical" align="right" verticalAlign="top" wrapperStyle={{ fontSize: '11px' }} />}
-                                </PieChart>
-                            </ResponsiveContainer>
-                        </div>
-                    </div>
-                </KpiCardExpert>
+                    </KpiCardExpert>
+                ))}
             </div>
         </div>
 

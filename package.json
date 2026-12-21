@@ -2,7 +2,7 @@
   "name": "plannex",
   "productName": "Plannex",
   "private": true,
-  "version": "1.2.49",
+  "version": "1.2.50",
   "description": "Plannex — Professional Shutdown Planning Software by Rachid Taouama",
   "author": {
     "name": "Rachid Taouama"
@@ -12,7 +12,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:3000 && cross-env NODE_ENV=development electron .\"",
+    "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:3000 && node scripts/dev-electron.cjs\"",
     "electron:build": "vite build && electron-builder --win",
     "electron:publish": "vite build && electron-builder --win --publish always"
   },

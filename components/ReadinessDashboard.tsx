@@ -1,30 +1,56 @@
 import React, { useMemo, useState } from 'react';
 import type { SchedulingTaskData, PDRItem } from '../types';
+import { getUniquePermitNames, taskHasPermit, getTaskPermitReadiness, getPermitVisual, LEGACY_PERMITS, normalizePermitName } from '../services/permitUtils';
 import {
     BarChart, Bar, XAxis, YAxis, Tooltip as RechartsTooltip,
     ResponsiveContainer, ComposedChart, Line, Area,
 } from 'recharts';
 import CircularProgress from './CircularProgress';
+import { ReportExportMenu } from './ReportExportMenu';
+import { exportReadinessReportPDF } from '../services/executivePdfReportService';
+import { exportReadinessReportPPT } from '../services/executivePptReportService';
 
 
 interface ReadinessDashboardProps {
     tasks: SchedulingTaskData[];
     pdrItems?: PDRItem[];
     onTaskUpdate?: (taskId: number, updates: Partial<SchedulingTaskData>) => void;
+    projectName?: string;
+    onExportGlobalPDF?: () => Promise<void>;
+    onExportGlobalPPT?: () => Promise<void>;
 }
 
 
-const KPI_CONFIGS = [
+interface KPIConfig {
+    id: string;
+    reqField?: string;
+    readField?: string;
+    permitName?: string;
+    label: string;
+    color: string;
+    icon: string;
+}
+
+const BASE_KPI_CONFIGS: KPIConfig[] = [
     { id: 'scaffolding', reqField: 'Scaffolding Required', readField: 'Scaffolding Readiness', label: 'SCAFFOLDING', color: '#f59e0b', icon: 'M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10' },
     { id: 'handling', reqField: 'Handling required', readField: 'Handling Readiness', label: 'HANDLING', color: '#10b981', icon: 'M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4' },
-    { id: 'handling_permit', reqField: 'permisLevage', readField: 'permis Levage Readiness', label: 'HANDLING PERMIT', color: '#0ea5e9', icon: 'M13 6l3 1m0 0l-3 9a5.002 5.002 0 006.001 0M6 7l3 9M6 7l6-2m6 2l3-1m-3 1l-3 9a5.002 5.002 0 006.001 0M18 7l3 9m-3-9l-6-2m0-2v2m0 16V5m0 16H9m3 0h3' },
-    { id: 'hauteur', reqField: 'permisTravailHauteur', readField: 'permis Travail Hauteur Readiness', label: 'HEIGHT WORK PERMIT', color: '#8b5cf6', icon: 'M13 7h8m0 0v8m0-8l-8 8-4-4-6 6' },
-    { id: 'feu', reqField: 'permisFeu', readField: 'permis Feu Readiness', label: 'HOT WORK PERMIT', color: '#ef4444', icon: 'M17.657 18.657A8 8 0 016.343 7.343S7 9 9 10c0-2 .5-5 2.986-7C14 5 16.09 5.777 17.656 7.343A7.975 7.975 0 0120 13a7.975 7.975 0 01-2.343 5.657z' },
-    { id: 'penetration', reqField: 'permisPenetration', readField: 'permis Penetration Readiness', label: 'CONFINED SPACE PERMIT', color: '#ec4899', icon: 'M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1' },
-    { id: 'excavation', reqField: 'permisExcavation', readField: 'permis Excavation Readiness', label: 'EXCAVATION PERMIT', color: '#14b8a6', icon: 'M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h14a2 2 0 002-2V6a2 2 0 00-2-2H4a2 2 0 00-2 2v12a2 2 0 002 2z' },
-    { id: 'mo', reqField: 'MO Required', readField: 'MO Readiness', label: 'WORK INSTRUCTION', color: '#f97316', icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' },
-    { id: 'adrpt', reqField: 'ADRPT Required', readField: 'ADRPT Readiness', label: 'SAFETY RISK ASSESS.', color: '#64748b', icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4' },
 ];
+
+const PERMIT_ICON_PATH = 'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z';
+
+const isTaskRequiredForKPI = (t: SchedulingTaskData, cfg: KPIConfig): boolean => {
+    if (cfg.permitName) return taskHasPermit(t, cfg.permitName);
+    const reqVal = t[cfg.reqField as keyof SchedulingTaskData];
+    return typeof reqVal === 'string'
+        ? (reqVal.trim() !== '' && reqVal.trim() !== '0' && reqVal.toLowerCase() !== 'non')
+        : (reqVal === 1 || reqVal === true);
+};
+
+const isTaskReadyForKPI = (t: SchedulingTaskData, cfg: KPIConfig): boolean => {
+    if (cfg.permitName) return getTaskPermitReadiness(t, cfg.permitName) === 1;
+    const readVal = t[cfg.readField as keyof SchedulingTaskData];
+    return readVal === 1 || readVal === true || String(readVal).toLowerCase() === 'true' || String(readVal) === '1';
+};
 
 const CustomActiveDot = (props: any) => {
     const { cx, cy, value } = props;
@@ -37,8 +63,24 @@ const CustomActiveDot = (props: any) => {
     );
 };
 
-export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({ tasks, pdrItems = [], onTaskUpdate }) => {
-    const [selectedKPI, setSelectedKPI] = useState<string>(KPI_CONFIGS[0].id);
+export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({ tasks, pdrItems = [], onTaskUpdate, projectName, onExportGlobalPDF, onExportGlobalPPT }) => {
+    const kpiConfigs = useMemo<KPIConfig[]>(() => {
+        const permitNames = getUniquePermitNames(tasks);
+        const dynamicPermitKPIs: KPIConfig[] = permitNames.map((name, idx) => ({
+            id: `permit_${idx}`,
+            permitName: name,
+            label: name.toUpperCase(),
+            color: getPermitVisual(name, idx).hex,
+            icon: PERMIT_ICON_PATH,
+        }));
+        return [
+            BASE_KPI_CONFIGS[0],
+            BASE_KPI_CONFIGS[1],
+            ...dynamicPermitKPIs,
+        ];
+    }, [tasks]);
+
+    const [selectedKPI, setSelectedKPI] = useState<string>(BASE_KPI_CONFIGS[0].id);
     const [drillDownMode, setDrillDownMode] = useState<boolean>(false);
     const [scurveResolution, setScurveResolution] = useState<number>(24); // hours
     const [popupTaskDetails, setPopupTaskDetails] = useState<any | null>(null);
@@ -52,7 +94,7 @@ export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({ tasks, p
         let criticalRequired = 0;
         let criticalReady = 0;
 
-        const series = KPI_CONFIGS.map(config => {
+        const series = kpiConfigs.map(config => {
             let required = 0;
             let ready = 0;
             let critReq = 0;
@@ -60,20 +102,14 @@ export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({ tasks, p
             let isApplicable = false;
 
             tasks.forEach(t => {
-                const reqVal = t[config.reqField as keyof SchedulingTaskData];
-                // Support both numeric 1/0 and string 'oui'/'non' or '1'/'0'
-                const isRequired = typeof reqVal === 'string'
-                    ? (reqVal.trim() !== '' && reqVal.trim() !== '0' && reqVal.toLowerCase() !== 'non')
-                    : (reqVal === 1 || reqVal === true);
+                const isRequired = isTaskRequiredForKPI(t, config);
 
                 if (isRequired) {
                     isApplicable = true;
                     required++;
                     globalRequired++;
 
-                    const readVal = t[config.readField as keyof SchedulingTaskData];
-                    // Correctly parse readiness which might be 1/0 or true/false from Excel
-                    let isReady = readVal === 1 || readVal === true || String(readVal).toLowerCase() === 'true' || String(readVal) === '1';
+                    const isReady = isTaskReadyForKPI(t, config);
 
                     if (isReady) {
                         ready++;
@@ -125,44 +161,53 @@ export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({ tasks, p
             pdrReady,
             series
         };
-    }, [tasks, pdrItems]);
+    }, [tasks, pdrItems, kpiConfigs]);
 
     const drillDownTasks = useMemo(() => {
-        const config = KPI_CONFIGS.find(c => c.id === selectedKPI);
+        const config = kpiConfigs.find(c => c.id === selectedKPI);
         if (!config) return [];
-        return tasks.filter(t => {
-            const reqVal = t[config.reqField as keyof SchedulingTaskData];
-            return typeof reqVal === 'string'
-                ? (reqVal.trim() !== '' && reqVal.trim() !== '0' && reqVal.toLowerCase() !== 'non')
-                : (reqVal === 1 || reqVal === true);
-        }).map(t => {
-            const readVal = t[config.readField as keyof SchedulingTaskData];
-            const isReady = readVal === 1 || readVal === true || String(readVal).toLowerCase() === 'true' || String(readVal) === '1';
-
-            return {
-                ...t,
-                isReady
-            };
-        });
-    }, [tasks, selectedKPI]);
+        return tasks.filter(t => isTaskRequiredForKPI(t, config)).map(t => ({
+            ...t,
+            isReady: isTaskReadyForKPI(t, config)
+        }));
+    }, [tasks, selectedKPI, kpiConfigs]);
 
     const toggleReadiness = (taskId: number) => {
-        const config = KPI_CONFIGS.find(c => c.id === selectedKPI);
+        const config = kpiConfigs.find(c => c.id === selectedKPI);
         if (!config || !onTaskUpdate) return;
 
         const task = tasks.find(t => t.id === taskId);
         if (!task) return;
 
-        const currentVal = task[config.readField as keyof SchedulingTaskData];
-        const currentIsReady = currentVal === 1 || currentVal === true || String(currentVal).toLowerCase() === 'true' || String(currentVal) === '1';
+        const currentIsReady = isTaskReadyForKPI(task, config);
+        const nextVal = currentIsReady ? 0 : 1;
 
-        onTaskUpdate(taskId, {
-            [config.readField]: currentIsReady ? 0 : 1
-        });
+        if (config.permitName) {
+            const targetLow = normalizePermitName(config.permitName).toLowerCase();
+            const existing = Array.isArray(task.permitRecords) ? [...task.permitRecords] : [];
+            const idx = existing.findIndex(pr => normalizePermitName(pr.permitName).toLowerCase() === targetLow);
+            if (idx >= 0) {
+                existing[idx] = { ...existing[idx], readiness: nextVal };
+            } else {
+                existing.push({ OT: String(task.OT || '').trim(), permitName: config.permitName, readiness: nextVal });
+            }
+            const updates: Partial<SchedulingTaskData> = { permitRecords: existing };
+            // Also sync legacy readiness field if matching one of the 5 legacy permits
+            const lp = LEGACY_PERMITS.find(l => l.match(targetLow));
+            if (lp) (updates as any)[lp.readField] = nextVal;
+            onTaskUpdate(taskId, updates);
+            return;
+        }
+
+        if (config.readField) {
+            onTaskUpdate(taskId, {
+                [config.readField]: nextVal
+            });
+        }
     };
 
     const familyBreakdown = useMemo(() => {
-        const config = KPI_CONFIGS.find(c => c.id === selectedKPI);
+        const config = kpiConfigs.find(c => c.id === selectedKPI);
         if (!config) return [];
 
         const familyMap: Record<string, { family: string; required: number; ready: number; missing: number; criticalCount: number }> = {};
@@ -170,27 +215,20 @@ export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({ tasks, p
         tasks.forEach(t => {
             const familyName = t.FAMILLE || 'SYSTEM';
 
-            const reqVal = t[config.reqField as keyof SchedulingTaskData];
-            const isRequired = typeof reqVal === 'string' ? reqVal.trim() !== '' && reqVal !== '0' : reqVal === 1;
-
-            if (isRequired) {
+            if (isTaskRequiredForKPI(t, config)) {
                 if (!familyMap[familyName]) {
                     familyMap[familyName] = { family: familyName, required: 0, ready: 0, missing: 0, criticalCount: 0 };
                 }
                 familyMap[familyName].required++;
                 if (t.isCritical) familyMap[familyName].criticalCount++;
 
-                const readVal = t[config.readField as keyof SchedulingTaskData];
-                let isReady = readVal === 1 || String(readVal).toLowerCase() === 'true';
-
-
-                if (isReady) familyMap[familyName].ready++;
+                if (isTaskReadyForKPI(t, config)) familyMap[familyName].ready++;
                 else familyMap[familyName].missing++;
             }
         });
 
         return Object.values(familyMap).sort((a, b) => b.required - a.required);
-    }, [tasks, selectedKPI]);
+    }, [tasks, selectedKPI, kpiConfigs]);
 
     const radarData = useMemo(() => {
         return kpiStats.series
@@ -222,19 +260,15 @@ export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({ tasks, p
                     (resolutionHours < 24 ? ' ' + new Date(ts).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : ''),
                 planned: 0, ready: 0,
             };
-            KPI_CONFIGS.forEach(cfg => { point[`${cfg.id}_planned`] = 0; point[`${cfg.id}_ready`] = 0; });
+            kpiConfigs.forEach(cfg => { point[`${cfg.id}_planned`] = 0; point[`${cfg.id}_ready`] = 0; });
             point['pdr_planned'] = 0; point['pdr_ready'] = 0;
 
             tasks.forEach(t => {
                 if (!t["START DATE"] || new Date(t["START DATE"]).getTime() > ts) return;
-                KPI_CONFIGS.forEach(cfg => {
-                    const reqVal = t[cfg.reqField as keyof SchedulingTaskData];
-                    const isReq = typeof reqVal === 'string' ? (reqVal.trim() !== '' && reqVal !== '0' && reqVal.toLowerCase() !== 'non') : (reqVal === 1 || reqVal === true);
-                    if (isReq) {
+                kpiConfigs.forEach(cfg => {
+                    if (isTaskRequiredForKPI(t, cfg)) {
                         point[`${cfg.id}_planned`]++; point.planned++;
-                        const readVal = t[cfg.readField as keyof SchedulingTaskData];
-                        const isReady = readVal === 1 || readVal === true || String(readVal).toLowerCase() === 'true' || String(readVal) === '1';
-                        if (isReady) { point[`${cfg.id}_ready`]++; point.ready++; }
+                        if (isTaskReadyForKPI(t, cfg)) { point[`${cfg.id}_ready`]++; point.ready++; }
                     }
                 });
             });
@@ -424,7 +458,7 @@ export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({ tasks, p
     return (
         <div className="p-8 flex flex-col gap-10 w-full min-h-screen bg-[#06080C] text-slate-200">
             {/* HEADER HUB */}
-            <div className="flex flex-wrap justify-between items-center gap-6 border-b border-white/[0.05] pb-10 relative overflow-hidden">
+            <div className="flex flex-wrap justify-between items-center gap-6 border-b border-white/[0.05] pb-10 relative z-40">
                 <div className="absolute top-0 right-0 w-[600px] h-[600px] bg-emerald-500/[0.02] blur-[150px] rounded-full -translate-y-1/2 translate-x-1/2" />
                 <div className="relative">
                     <div className="flex items-center gap-6">
@@ -447,7 +481,14 @@ export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({ tasks, p
                 </div>
 
                 {/* Right side — global card + export button */}
-                <div className="flex items-center gap-4">
+                <div className="flex flex-wrap items-center gap-4">
+                    <ReportExportMenu
+                        accent="emerald"
+                        onExportPDF={() => exportReadinessReportPDF(tasks, pdrItems, { projectName })}
+                        onExportPPT={() => exportReadinessReportPPT(tasks, pdrItems, { projectName })}
+                        onExportGlobalPDF={onExportGlobalPDF}
+                        onExportGlobalPPT={onExportGlobalPPT}
+                    />
                     {/* Global Progress Yield — compact header card */}
                     <div className="group relative flex items-center gap-6 px-8 py-5 rounded-[2.5rem] border backdrop-blur-3xl shadow-2xl ring-1 ring-white/5 overflow-hidden bg-[#0D0F14]/80 border-white/10 transition-all duration-700 hover:border-emerald-500/30">
                         <div className="absolute inset-0 bg-gradient-to-br from-emerald-500/[0.04] to-transparent pointer-events-none" />
@@ -567,7 +608,7 @@ export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({ tasks, p
                                                 </div>
                                                 <div style={{ fontSize: 9, color: '#f59e0b', fontWeight: 900 }}>GAP: {d.gap} · READINESS: {d.readinessPct}%</div>
                                             </div>,
-                                            ...[{ id: 'pdr', label: 'SPARE PARTS', color: '#0ea5e9' }, ...KPI_CONFIGS].map((cfg) => {
+                                            ...[{ id: 'pdr', label: 'SPARE PARTS', color: '#0ea5e9' }, ...kpiConfigs].map((cfg) => {
                                                 const pl = d[`${cfg.id}_planned`] ?? 0;
                                                 const rd = d[`${cfg.id}_ready`] ?? 0;
                                                 if (pl === 0) return null;
@@ -601,7 +642,7 @@ export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({ tasks, p
 
                 {/* Per-parameter mini KPI strip */}
                 <div className="mt-6 grid grid-cols-5 lg:grid-cols-10 gap-2 relative z-10">
-                    {[{ id: 'pdr', label: 'PDR', color: '#0ea5e9' }, ...KPI_CONFIGS].map(cfg => {
+                    {[{ id: 'pdr', label: 'PDR', color: '#0ea5e9' }, ...kpiConfigs].map(cfg => {
                         const last = globalScurve[globalScurve.length - 1];
                         const pl = last?.[`${cfg.id}_planned`] ?? 0;
                         const rd = last?.[`${cfg.id}_ready`] ?? 0;
@@ -732,7 +773,7 @@ export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({ tasks, p
 
             {/* ═══ INTELLIGENCE DRILL-DOWN ═══════════════════════════ */}
             {drillDownMode && (() => {
-                const activeKPI = KPI_CONFIGS.find(c => c.id === selectedKPI)!;
+                const activeKPI = kpiConfigs.find(c => c.id === selectedKPI) || kpiConfigs[0];
                 const accentColor = activeKPI?.color || '#3b82f6';
                 const kpiPl = `${selectedKPI}_planned`;
                 const kpiRd = `${selectedKPI}_ready`;

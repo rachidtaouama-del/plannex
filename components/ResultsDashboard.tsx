@@ -24,10 +24,11 @@ import { FamilyDetailedListView } from './FamilyDetailedListView';
 import { GanttFilterPanel } from './GanttFilterPanel';
 import { exportScaffoldingTasksToPDF } from '../services/scaffoldingTaskPdfExportService';
 import { exportHandlingTasksToPDF } from '../services/handlingTaskPdfExportService';
-import { exportPermitTasksToPDF } from '../services/permitTaskPdfExportService';
+import { exportPermitTasksToPDF, type PermitPdfOptions } from '../services/permitTaskPdfExportService';
 import { PermitTasksPreviewModal } from './PermitTasksPreviewModal';
 import { exportSimopsReportToPDF } from '../services/simopsReportPdfExportService';
 import { exportTHRReportToPDF } from '../services/thrReportPdfExportService';
+import { getUniquePermitNames, taskHasPermit, getPermitVisual } from '../services/permitUtils';
 
 // This function assumes the JSZip library is loaded from a CDN.
 declare var JSZip: any;
@@ -1037,6 +1038,7 @@ interface ResultsDashboardProps {
     error: string | null;
     parameters: AppParameters;
     handlingRecords?: import('../types').HandlingRecord[];
+    permitRecords?: import('../types').PermitRecord[];
     onNavigateToTeamView: () => void;
     onNavigateToEvaluationView: () => void;
     onNavigateToHotReview: () => void;
@@ -1051,7 +1053,7 @@ interface ResultsDashboardProps {
     onNavigateToAICopilot?: () => void;
 }
 
-const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading, error, parameters, handlingRecords, onNavigateToTeamView, onNavigateToEvaluationView, onNavigateToHotReview, onBackToScheduling, isColdStopFlow, customCriticalPaths, setCustomCriticalPaths, onNavigateToPortal, onNavigateToDashboard, onNavigateToReadiness, onNavigateToWhatIf, onNavigateToAICopilot }) => {
+const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading, error, parameters, handlingRecords, permitRecords, onNavigateToTeamView, onNavigateToEvaluationView, onNavigateToHotReview, onBackToScheduling, isColdStopFlow, customCriticalPaths, setCustomCriticalPaths, onNavigateToPortal, onNavigateToDashboard, onNavigateToReadiness, onNavigateToWhatIf, onNavigateToAICopilot }) => {
     const [ganttModalData, setGanttModalData] = useState<{ title: string; tasks: ScheduledTask[] } | null>(null);
     const [isProfGanttOpen, setIsProfGanttOpen] = useState(false);
     const [isHighRiskPreviewOpen, setIsHighRiskPreviewOpen] = useState(false);
@@ -1065,7 +1067,8 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
 
     const [isPermitPreviewOpen, setIsPermitPreviewOpen] = useState(false);
     const [permitTasksForPreview, setPermitTasksForPreview] = useState<ScheduledTask[]>([]);
-    const [permitTypeForPreview, setPermitTypeForPreview] = useState<'pth' | 'pf' | 'pp' | 'pl' | 'pe' | null>(null);
+    const [permitTypeForPreview, setPermitTypeForPreview] = useState<string | null>(null);
+    const [permitPdfOptionsForPreview, setPermitPdfOptionsForPreview] = useState<PermitPdfOptions | undefined>(undefined);
 
     const [isPlanningExportModalOpen, setIsPlanningExportModalOpen] = useState(false);
     const [planningExportTitle, setPlanningExportTitle] = useState('Planning de Maintenance par Famille');
@@ -1085,7 +1088,7 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
     const [familyOrder, setFamilyOrder] = useState<string[]>([]);
     const [teamOrder, setTeamOrder] = useState<string[]>([]);
 
-    const [specialListFilter, setSpecialListFilter] = useState<{ isOpen: boolean; type: 'highRisk' | 'preparations' | 'shiftWork' | 'scaffolding' | 'handling' | 'pth' | 'pf' | 'pp' | 'pl' | 'pe' | 'thr' | 'simops' | null }>({ isOpen: false, type: null });
+    const [specialListFilter, setSpecialListFilter] = useState<{ isOpen: boolean; type: 'highRisk' | 'preparations' | 'shiftWork' | 'scaffolding' | 'handling' | 'pth' | 'pf' | 'pp' | 'pl' | 'pe' | 'thr' | 'simops' | `permit:${string}` | null }>({ isOpen: false, type: null });
     const [highRiskTasksForPreview, setHighRiskTasksForPreview] = useState<ScheduledTask[]>([]);
     const [highRiskModalTitle, setHighRiskModalTitle] = useState<string | undefined>(undefined);
     const [preparationsTasksForPreview, setPreparationsTasksForPreview] = useState<ScheduledTask[]>([]);
@@ -1277,30 +1280,46 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
     }, [results]);
     const handlingTasksCount = handlingTasks.length;
 
-    const pthTasks = useMemo(() => results?.scheduledTasks.filter(t =>
-        t.permisTravailHauteur === 1 || (t as any)['permis Travail Hauteur'] === 1
-    ) || [], [results]);
-    const pthTasksCount = pthTasks.length;
+    // --- Dynamic Permits (100% flexible from permitRecords + task.permitRecords + legacy boolean fallback) ---
+    const enrichedTasksForPermits = useMemo(() => {
+        if (!results) return [];
+        const allPermits = permitRecords && permitRecords.length > 0 ? permitRecords : ((results as any).permitRecords || []);
+        if (!allPermits.length) return results.scheduledTasks;
+        const byOT = new Map<string, any[]>();
+        allPermits.forEach((p: any) => {
+            const ot = String(p.OT || '').trim();
+            if (!ot) return;
+            if (!byOT.has(ot)) byOT.set(ot, []);
+            byOT.get(ot)!.push(p);
+        });
+        return results.scheduledTasks.map(t => {
+            const ot = String(t.ot || (t as any).OT || '').trim();
+            const linked = ot ? byOT.get(ot) : undefined;
+            if (linked && linked.length > 0) return { ...t, permitRecords: linked };
+            return t;
+        });
+    }, [results, permitRecords]);
 
-    const pfTasks = useMemo(() => results?.scheduledTasks.filter(t =>
-        t.permisFeu === 1 || (t as any)['permis Feu'] === 1
-    ) || [], [results]);
-    const pfTasksCount = pfTasks.length;
+    const dynamicPermits = useMemo(() => {
+        if (!results) return [];
+        const names = getUniquePermitNames(enrichedTasksForPermits, permitRecords);
+        return names.map((name, idx) => {
+            const tasksForPermit = enrichedTasksForPermits.filter(t => taskHasPermit(t, name));
+            return {
+                name,
+                listType: `permit:${name}` as `permit:${string}`,
+                tasks: tasksForPermit,
+                count: tasksForPermit.length,
+                visual: getPermitVisual(name, idx),
+            };
+        });
+    }, [results, enrichedTasksForPermits, permitRecords]);
 
-    const ppTasks = useMemo(() => results?.scheduledTasks.filter(t =>
-        t.permisPenetration === 1 || (t as any)['permis Penetration'] === 1
-    ) || [], [results]);
-    const ppTasksCount = ppTasks.length;
-
-    const plTasks = useMemo(() => results?.scheduledTasks.filter(t =>
-        t.permisLevage === 1 || (t as any)['permis Levage'] === 1
-    ) || [], [results]);
-    const plTasksCount = plTasks.length;
-
-    const peTasks = useMemo(() => results?.scheduledTasks.filter(t =>
-        t.permisExcavation === 1 || (t as any)['permis Excavation'] === 1
-    ) || [], [results]);
-    const peTasksCount = peTasks.length;
+    const getDynamicPermit = useCallback((listTypeOrName: string | null) => {
+        if (!listTypeOrName) return null;
+        const name = listTypeOrName.startsWith('permit:') ? listTypeOrName.slice(7) : listTypeOrName;
+        return dynamicPermits.find(p => p.name === name) || null;
+    }, [dynamicPermits]);
 
     // --- THR Tasks (Travaux à Haut Risque) ---
     const thrTasks = useMemo(() => {
@@ -1473,20 +1492,21 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
 
     const handleDownloadFilteredPermit = async (
         tasksToExport: ScheduledTask[],
-        permitKey: keyof ScheduledTask,
+        permitKey: string,
         customTitle: string,
         labelTotal: string,
         labelFound: string,
         labelNotFound: string,
         bannerColor: [number, number, number],
-        selectedColumns?: string[]
+        selectedColumns?: string[],
+        permitOptions?: PermitPdfOptions
     ) => {
         if (!results) return;
         try {
             const doc = await exportPermitTasksToPDF(
                 tasksToExport, parameters, permitKey, customTitle,
                 labelTotal, labelFound, labelNotFound, bannerColor,
-                selectedColumns, results.scheduledTasks
+                selectedColumns, results.scheduledTasks, permitOptions
             );
             doc.save(`${customTitle.replace(/\s+/g, '_')}.pdf`);
         } catch (e) {
@@ -1784,11 +1804,21 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
                         </SidebarMenuSection>
 
                         <SidebarMenuSection title="Permis & Procédures" defaultOpen={false} isSidebarCollapsed={isSidebarCollapsed}>
-                            <SidebarButton isSidebarCollapsed={isSidebarCollapsed} onClick={() => setSpecialListFilter({ isOpen: true, type: 'pth' })} disabled={pthTasksCount === 0} icon={<span className="w-2.5 h-2.5 rounded-sm bg-red-600 block shadow-sm shadow-red-500/50"></span>} label="T. Hauteur" badge={<span className="bg-slate-700/50 text-slate-400 text-[10px] px-2 py-0.5 rounded-full border border-white/5">{pthTasksCount}</span>} />
-                            <SidebarButton isSidebarCollapsed={isSidebarCollapsed} onClick={() => setSpecialListFilter({ isOpen: true, type: 'pf' })} disabled={pfTasksCount === 0} icon={<span className="w-2.5 h-2.5 rounded-sm bg-orange-600 block shadow-sm shadow-orange-500/50"></span>} label="Feu" badge={<span className="bg-slate-700/50 text-slate-400 text-[10px] px-2 py-0.5 rounded-full border border-white/5">{pfTasksCount}</span>} />
-                            <SidebarButton isSidebarCollapsed={isSidebarCollapsed} onClick={() => setSpecialListFilter({ isOpen: true, type: 'pp' })} disabled={ppTasksCount === 0} icon={<span className="w-2.5 h-2.5 rounded-sm bg-purple-600 block shadow-sm shadow-purple-500/50"></span>} label="Pénétration" badge={<span className="bg-slate-700/50 text-slate-400 text-[10px] px-2 py-0.5 rounded-full border border-white/5">{ppTasksCount}</span>} />
-                            <SidebarButton isSidebarCollapsed={isSidebarCollapsed} onClick={() => setSpecialListFilter({ isOpen: true, type: 'pl' })} disabled={plTasksCount === 0} icon={<span className="w-2.5 h-2.5 rounded-sm bg-blue-600 block shadow-sm shadow-blue-500/50"></span>} label="Levage" badge={<span className="bg-slate-700/50 text-slate-400 text-[10px] px-2 py-0.5 rounded-full border border-white/5">{plTasksCount}</span>} />
-                            <SidebarButton isSidebarCollapsed={isSidebarCollapsed} onClick={() => setSpecialListFilter({ isOpen: true, type: 'pe' })} disabled={peTasksCount === 0} icon={<span className="w-2.5 h-2.5 rounded-sm bg-amber-600 block shadow-sm shadow-amber-500/50"></span>} label="Excavation" badge={<span className="bg-slate-700/50 text-slate-400 text-[10px] px-2 py-0.5 rounded-full border border-white/5">{peTasksCount}</span>} />
+                            {dynamicPermits.length > 0 ? dynamicPermits.map(p => (
+                                <SidebarButton
+                                    key={p.name}
+                                    isSidebarCollapsed={isSidebarCollapsed}
+                                    onClick={() => setSpecialListFilter({ isOpen: true, type: p.listType })}
+                                    disabled={p.count === 0}
+                                    icon={<span className={`w-2.5 h-2.5 rounded-sm ${p.visual.dotBgClass} block shadow-sm ${p.visual.dotShadowClass}`}></span>}
+                                    label={p.name}
+                                    badge={<span className="bg-slate-700/50 text-slate-400 text-[10px] px-2 py-0.5 rounded-full border border-white/5">{p.count}</span>}
+                                />
+                            )) : (
+                                !isSidebarCollapsed && (
+                                    <p className="px-3 py-2 text-[10px] text-slate-600 italic">Aucun permis dans ce projet</p>
+                                )
+                            )}
                         </SidebarMenuSection>
 
                         <SidebarMenuSection title="Système" isSidebarCollapsed={isSidebarCollapsed}>
@@ -2029,47 +2059,24 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
                     onDownload={() => handleDownloadFilteredHandling(handlingTasksForPreview)}
                 />
 
-                <PermitTasksPreviewModal
-                    isOpen={isPermitPreviewOpen}
-                    onClose={() => setIsPermitPreviewOpen(false)}
-                    tasks={permitTasksForPreview}
-                    onBack={() => { setIsPermitPreviewOpen(false); if (permitTypeForPreview) setSpecialListFilter({ isOpen: true, type: permitTypeForPreview }); }}
-                    onDownload={() => {
-                        if (permitTypeForPreview === 'pth') return handleDownloadFilteredPermit(permitTasksForPreview, 'permisTravailHauteur', 'Permis Travail Hauteur', 'Permis Travail Hauteur', 'Avec Permis', 'Sans Permis', [220, 38, 38]);
-                        if (permitTypeForPreview === 'pf') return handleDownloadFilteredPermit(permitTasksForPreview, 'permisFeu', 'Permis Feu', 'Permis Feu', 'Avec Permis', 'Sans Permis', [234, 88, 12]);
-                        if (permitTypeForPreview === 'pp') return handleDownloadFilteredPermit(permitTasksForPreview, 'permisPenetration', 'Permis Pénétration', 'Permis Pénétration', 'Avec Permis', 'Sans Permis', [147, 51, 234]);
-                        if (permitTypeForPreview === 'pl') return handleDownloadFilteredPermit(permitTasksForPreview, 'permisLevage', 'Permis Levage', 'Permis Levage', 'Avec Permis', 'Sans Permis', [37, 99, 235]);
-                        return handleDownloadFilteredPermit(permitTasksForPreview, 'permisExcavation', 'Permis Excavation', 'Permis Excavation', 'Avec Permis', 'Sans Permis', [180, 83, 9]);
-                    }}
-                    title={
-                        permitTypeForPreview === 'pth' ? 'Liste Permis Travail Hauteur' :
-                            permitTypeForPreview === 'pf' ? 'Liste Permis Feu' :
-                                permitTypeForPreview === 'pp' ? 'Liste Permis Pénétration' :
-                                    permitTypeForPreview === 'pl' ? 'Liste Permis Levage' :
-                                        'Liste Permis Excavation'
-                    }
-                    iconColorClass={
-                        permitTypeForPreview === 'pth' ? 'text-red-400' :
-                            permitTypeForPreview === 'pf' ? 'text-orange-400' :
-                                permitTypeForPreview === 'pp' ? 'text-purple-400' :
-                                    permitTypeForPreview === 'pl' ? 'text-blue-400' :
-                                        'text-amber-500'
-                    }
-                    buttonColorClass={
-                        permitTypeForPreview === 'pth' ? 'bg-red-500 shadow-lg shadow-red-500/20' :
-                            permitTypeForPreview === 'pf' ? 'bg-orange-500 shadow-lg shadow-orange-500/20' :
-                                permitTypeForPreview === 'pp' ? 'bg-purple-500 shadow-lg shadow-purple-500/20' :
-                                    permitTypeForPreview === 'pl' ? 'bg-blue-500 shadow-lg shadow-blue-500/20' :
-                                        'bg-amber-500 shadow-lg shadow-amber-500/20'
-                    }
-                    buttonHoverColorClass={
-                        permitTypeForPreview === 'pth' ? 'hover:bg-red-600' :
-                            permitTypeForPreview === 'pf' ? 'hover:bg-orange-600' :
-                                permitTypeForPreview === 'pp' ? 'hover:bg-purple-600' :
-                                    permitTypeForPreview === 'pl' ? 'hover:bg-blue-600' :
-                                        'hover:bg-amber-600'
-                    }
-                />
+                {(() => {
+                    const activePermit = getDynamicPermit(permitTypeForPreview);
+                    const pName = activePermit?.name || permitTypeForPreview?.replace(/^permit:/, '') || 'Permis';
+                    const pVisual = activePermit?.visual || getPermitVisual(pName);
+                    return (
+                        <PermitTasksPreviewModal
+                            isOpen={isPermitPreviewOpen}
+                            onClose={() => setIsPermitPreviewOpen(false)}
+                            tasks={permitTasksForPreview}
+                            onBack={() => { setIsPermitPreviewOpen(false); if (permitTypeForPreview) setSpecialListFilter({ isOpen: true, type: (permitTypeForPreview.startsWith('permit:') ? permitTypeForPreview : `permit:${permitTypeForPreview}`) as `permit:${string}` }); }}
+                            onDownload={() => handleDownloadFilteredPermit(permitTasksForPreview, pName, specialListCustomTitle || pName, pName, 'Avec Permis', 'Sans Permis', pVisual.rgb, specialListSelectedColumns, permitPdfOptionsForPreview)}
+                            title={`Liste ${pName}`}
+                            iconColorClass={pVisual.textClass}
+                            buttonColorClass={pVisual.buttonBgClass}
+                            buttonHoverColorClass={pVisual.buttonHoverClass}
+                        />
+                    );
+                })()}
 
                 <ShiftWorkListModal
                     isOpen={isShiftWorkModalOpen}
@@ -2208,10 +2215,11 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
                     initialRange={specialListDateRange}
                     listType={specialListFilter.type}
                     allTasks={results.scheduledTasks}
-                    onApply={(range, newDateRange, customTitle, selectedColumns) => {
+                    onApply={(range, newDateRange, customTitle, selectedColumns, permitOptions) => {
                         setSpecialListDateRange(newDateRange);
                         setSpecialListCustomTitle(customTitle);
                         setSpecialListSelectedColumns(selectedColumns);
+                        setPermitPdfOptionsForPreview(permitOptions);
                         const type = specialListFilter.type;
 
                         if (type === 'highRisk') {
@@ -2234,30 +2242,12 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
                             const filtered = range ? handlingTasks.filter(t => t.startTime < range.end && t.endTime > range.start) : handlingTasks;
                             setHandlingTasksForPreview(filtered);
                             setIsHandlingPreviewOpen(true);
-                        } else if (type === 'pth') {
-                            const filtered = range ? pthTasks.filter(t => t.startTime < range.end && t.endTime > range.start) : pthTasks;
+                        } else if (type && type.startsWith('permit:')) {
+                            const dp = getDynamicPermit(type);
+                            const baseTasks = dp ? dp.tasks : [];
+                            const filtered = range ? baseTasks.filter(t => t.startTime < range.end && t.endTime > range.start) : baseTasks;
                             setPermitTasksForPreview(filtered);
-                            setPermitTypeForPreview('pth');
-                            setIsPermitPreviewOpen(true);
-                        } else if (type === 'pf') {
-                            const filtered = range ? pfTasks.filter(t => t.startTime < range.end && t.endTime > range.start) : pfTasks;
-                            setPermitTasksForPreview(filtered);
-                            setPermitTypeForPreview('pf');
-                            setIsPermitPreviewOpen(true);
-                        } else if (type === 'pp') {
-                            const filtered = range ? ppTasks.filter(t => t.startTime < range.end && t.endTime > range.start) : ppTasks;
-                            setPermitTasksForPreview(filtered);
-                            setPermitTypeForPreview('pp');
-                            setIsPermitPreviewOpen(true);
-                        } else if (type === 'pl') {
-                            const filtered = range ? plTasks.filter(t => t.startTime < range.end && t.endTime > range.start) : plTasks;
-                            setPermitTasksForPreview(filtered);
-                            setPermitTypeForPreview('pl');
-                            setIsPermitPreviewOpen(true);
-                        } else if (type === 'pe') {
-                            const filtered = range ? peTasks.filter(t => t.startTime < range.end && t.endTime > range.start) : peTasks;
-                            setPermitTasksForPreview(filtered);
-                            setPermitTypeForPreview('pe');
+                            setPermitTypeForPreview(type);
                             setIsPermitPreviewOpen(true);
                         } else if (type === 'thr') {
                             const filtered = range ? thrTasks.filter(t => t.startTime < range.end && t.endTime > range.start) : thrTasks;
@@ -2278,12 +2268,8 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
                                 : specialListFilter.type === 'preparations' ? 'Liste des Préparatifs'
                                     : specialListFilter.type === 'scaffolding' ? 'Liste des Travaux Échafaudage'
                                         : specialListFilter.type === 'handling' ? 'Liste des Travaux Manutention'
-                                            : specialListFilter.type === 'pth' ? 'Liste Permis Travail Hauteur'
-                                                : specialListFilter.type === 'pf' ? 'Liste Permis Feu'
-                                                    : specialListFilter.type === 'pp' ? 'Liste Permis Pénétration'
-                                                        : specialListFilter.type === 'pl' ? 'Liste Permis Levage'
-                                                            : specialListFilter.type === 'pe' ? 'Liste Permis Excavation'
-                                                                : 'Liste des Tâches par Quart'
+                                            : specialListFilter.type?.startsWith('permit:') ? `Liste ${specialListFilter.type.slice(7)}`
+                                                : 'Liste des Tâches par Quart'
                         }`}
                     tasks={
                         specialListFilter.type === 'highRisk' ? highRiskTasks
@@ -2292,14 +2278,10 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
                                     : specialListFilter.type === 'preparations' ? preparationsTasks
                                         : specialListFilter.type === 'scaffolding' ? scaffoldingTasks
                                             : specialListFilter.type === 'handling' ? handlingTasks
-                                                : specialListFilter.type === 'pth' ? pthTasks
-                                                    : specialListFilter.type === 'pf' ? pfTasks
-                                                        : specialListFilter.type === 'pp' ? ppTasks
-                                                            : specialListFilter.type === 'pl' ? plTasks
-                                                                : specialListFilter.type === 'pe' ? peTasks
-                                                                    : results.scheduledTasks
+                                                : specialListFilter.type?.startsWith('permit:') ? (getDynamicPermit(specialListFilter.type)?.tasks || [])
+                                                    : results.scheduledTasks
                     }
-                    onDownloadFiltered={async (filteredTasks, newDateRange, customTitle, selectedColumns) => {
+                    onDownloadFiltered={async (filteredTasks, newDateRange, customTitle, selectedColumns, permitOptions) => {
                         setSpecialListDateRange(newDateRange);
                         if (specialListFilter.type === 'highRisk') {
                             await handleDownloadFilteredHighRisk(filteredTasks, customTitle, selectedColumns);
@@ -2311,16 +2293,10 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
                             await handleDownloadFilteredScaffolding(filteredTasks, customTitle, selectedColumns);
                         } else if (specialListFilter.type === 'handling') {
                             await handleDownloadFilteredHandling(filteredTasks, customTitle, selectedColumns);
-                        } else if (specialListFilter.type === 'pth') {
-                            await handleDownloadFilteredPermit(filteredTasks, 'permisTravailHauteur', customTitle, 'Permis Travail Hauteur', 'Avec Permis', 'Sans Permis', [220, 38, 38], selectedColumns);
-                        } else if (specialListFilter.type === 'pf') {
-                            await handleDownloadFilteredPermit(filteredTasks, 'permisFeu', customTitle, 'Permis Feu', 'Avec Permis', 'Sans Permis', [234, 88, 12], selectedColumns);
-                        } else if (specialListFilter.type === 'pp') {
-                            await handleDownloadFilteredPermit(filteredTasks, 'permisPenetration', customTitle, 'Permis Pénétration', 'Avec Permis', 'Sans Permis', [147, 51, 234], selectedColumns);
-                        } else if (specialListFilter.type === 'pl') {
-                            await handleDownloadFilteredPermit(filteredTasks, 'permisLevage', customTitle, 'Permis Levage', 'Avec Permis', 'Sans Permis', [37, 99, 235], selectedColumns);
-                        } else if (specialListFilter.type === 'pe') {
-                            await handleDownloadFilteredPermit(filteredTasks, 'permisExcavation', customTitle, 'Permis Excavation', 'Avec Permis', 'Sans Permis', [180, 83, 9], selectedColumns);
+                        } else if (specialListFilter.type?.startsWith('permit:')) {
+                            const pName = specialListFilter.type.slice(7);
+                            const pVisual = getDynamicPermit(specialListFilter.type)?.visual || getPermitVisual(pName);
+                            await handleDownloadFilteredPermit(filteredTasks, pName, customTitle || pName, pName, 'Avec Permis', 'Sans Permis', pVisual.rgb, selectedColumns, permitOptions);
                         } else if (specialListFilter.type === 'thr') {
                             await handleDownloadFilteredHighRisk(filteredTasks, customTitle || 'LISTE THR', selectedColumns);
                         } else if (specialListFilter.type === 'simops') {
@@ -2336,12 +2312,8 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
                                     : specialListFilter.type === 'preparations' ? 'Liste_Preparatifs'
                                         : specialListFilter.type === 'scaffolding' ? 'Travaux_Echafaudage'
                                             : specialListFilter.type === 'handling' ? 'Travaux_Manutention'
-                                                : specialListFilter.type === 'pth' ? 'Permis_Travail_Hauteur'
-                                                    : specialListFilter.type === 'pf' ? 'Permis_Feu'
-                                                        : specialListFilter.type === 'pp' ? 'Permis_Penetration'
-                                                            : specialListFilter.type === 'pl' ? 'Permis_Levage'
-                                                                : specialListFilter.type === 'pe' ? 'Permis_Excavation'
-                                                                    : 'Taches_Par_Quart';
+                                                : specialListFilter.type?.startsWith('permit:') ? specialListFilter.type.slice(7).replace(/[^a-zA-Z0-9]+/g, '_')
+                                                    : 'Taches_Par_Quart';
                         exportToXLSX(filteredTasks, `${fileName}_${newDateRange.start.split('T')[0]}`, type);
                     }}
                     parameters={parameters}

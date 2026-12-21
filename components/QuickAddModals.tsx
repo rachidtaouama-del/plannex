@@ -7,10 +7,18 @@ interface BaseModalProps {
     onClose: () => void;
     task: SchedulingTaskData;
     onSave: (record: any) => void;
+    suggestions?: {
+        companies?: string[];
+        types?: string[];
+        unites?: string[];
+        statuses?: string[];
+        handlingTypes?: string[];
+        permitNames?: string[];
+    };
 }
 
 interface CostModalProps extends BaseModalProps {
-    costHubEntries: CostHubEntry[];
+    costHubEntries?: CostHubEntry[];
 }
 
 export const QuickAddSimopsModal: React.FC<BaseModalProps> = ({ isOpen, onClose, task, onSave }) => {
@@ -59,7 +67,7 @@ export const QuickAddSimopsModal: React.FC<BaseModalProps> = ({ isOpen, onClose,
     );
 };
 
-export const QuickAddPdrModal: React.FC<BaseModalProps> = ({ isOpen, onClose, task, onSave }) => {
+export const QuickAddPdrModal: React.FC<BaseModalProps> = ({ isOpen, onClose, task, onSave, suggestions }) => {
     const [newPDR, setNewPDR] = useState<Partial<PDRItem>>({
         OT: String(task.OT || ''),
         sparePart: '',
@@ -70,16 +78,24 @@ export const QuickAddPdrModal: React.FC<BaseModalProps> = ({ isOpen, onClose, ta
         totalPrice: 0,
         readiness: 0,
         dueDate: '',
-        status: 'Inventory Assets',
+        status: suggestions?.statuses?.[0] || 'En Stock',
         comment: ''
     });
 
     if (!isOpen) return null;
 
     const handleSavePDR = () => {
+        const qty = Number(newPDR.qty) || 0;
+        const priceU = Number(newPDR.priceU) || 0;
         onSave({
             id: Date.now().toString(),
-            ...newPDR
+            ...newPDR,
+            qty,
+            priceU,
+            totalPrice: qty * priceU,
+            type: (newPDR.type || '').trim(),
+            unite: (newPDR.unite || '').trim(),
+            status: (newPDR.status || '').trim() || 'En Stock'
         });
         onClose();
     };
@@ -103,11 +119,13 @@ export const QuickAddPdrModal: React.FC<BaseModalProps> = ({ isOpen, onClose, ta
                         </div>
                         <div className="space-y-2">
                             <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Type</label>
-                            <input type="text" list="pdr-types" value={newPDR.type} onChange={e => setNewPDR({ ...newPDR, type: e.target.value })} className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" placeholder="Ex: Consomable, PDR..." />
+                            <input type="text" list="quick-pdr-types" value={newPDR.type} onChange={e => setNewPDR({ ...newPDR, type: e.target.value })} className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" placeholder="Ex: Consomable, PDR..." />
+                            <datalist id="quick-pdr-types">{(suggestions?.types || []).map(v => <option key={v} value={v} />)}</datalist>
                         </div>
                         <div className="space-y-2">
                             <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Unité</label>
-                            <input type="text" list="pdr-unites" value={newPDR.unite} onChange={e => setNewPDR({ ...newPDR, unite: e.target.value })} className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" placeholder="Ex: PSC, LTR..." />
+                            <input type="text" list="quick-pdr-unites" value={newPDR.unite} onChange={e => setNewPDR({ ...newPDR, unite: e.target.value })} className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" placeholder="Ex: PSC, LTR..." />
+                            <datalist id="quick-pdr-unites">{(suggestions?.unites || []).map(v => <option key={v} value={v} />)}</datalist>
                         </div>
                         <div className="space-y-2">
                             <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Quantité (QTY)</label>
@@ -142,11 +160,15 @@ export const QuickAddPdrModal: React.FC<BaseModalProps> = ({ isOpen, onClose, ta
                         </div>
                         <div className="space-y-2">
                             <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Logistics Status</label>
-                            <select value={newPDR.status} onChange={e => setNewPDR({ ...newPDR, status: e.target.value as any })} className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-[10px] font-black uppercase text-amber-500 tracking-widest appearance-none">
-                                <option value="Inventory Assets">Inventory Assets</option>
-                                <option value="Active Tenders">Active Tenders</option>
-                                <option value="Awaiting Process">Awaiting Process</option>
-                            </select>
+                            <input
+                                type="text"
+                                list="quick-pdr-statuses"
+                                value={newPDR.status || ''}
+                                onChange={e => setNewPDR({ ...newPDR, status: e.target.value })}
+                                placeholder="Ex: En Stock, Appel d'offres..."
+                                className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-[10px] font-black uppercase text-amber-500 tracking-widest"
+                            />
+                            <datalist id="quick-pdr-statuses">{(suggestions?.statuses || []).map(v => <option key={v} value={v} />)}</datalist>
                         </div>
                     </div>
                     <div className="mt-6 space-y-2">
@@ -163,24 +185,32 @@ export const QuickAddPdrModal: React.FC<BaseModalProps> = ({ isOpen, onClose, ta
     );
 };
 
-export const QuickAddScaffoldingModal: React.FC<CostModalProps> = ({ isOpen, onClose, task, onSave, costHubEntries }) => {
+export const QuickAddScaffoldingModal: React.FC<CostModalProps> = ({ isOpen, onClose, task, onSave, suggestions }) => {
     const [newScaffolding, setNewScaffolding] = useState<Partial<ScaffoldingRecord>>({
         OT: String(task.OT || ''),
-        company: '',
-        posteNumber: '',
+        company: String(task.COMPANY || ''),
+        unite: '',
         QT: 0,
+        priceU: 0,
+        additionalCost: 0,
         totalPrice: 0,
         readiness: 0,
-        comment: '',
-        posteDescription: ''
+        comment: ''
     });
 
     if (!isOpen) return null;
 
     const handleSaveScaffolding = () => {
+        const QT = Number(newScaffolding.QT) || 0;
+        const priceU = Number(newScaffolding.priceU) || 0;
+        const additionalCost = Number(newScaffolding.additionalCost) || 0;
         onSave({
             id: Date.now().toString(),
-            ...newScaffolding
+            ...newScaffolding,
+            QT,
+            priceU,
+            additionalCost,
+            totalPrice: (QT * priceU) + additionalCost
         });
         onClose();
     };
@@ -202,49 +232,25 @@ export const QuickAddScaffoldingModal: React.FC<CostModalProps> = ({ isOpen, onC
                             <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Company</label>
                             <input
                                 type="text"
-                                list="add-scaffolding-companies"
+                                list="quick-scaff-companies"
                                 value={newScaffolding.company}
-                                onChange={e => {
-                                    const company = e.target.value;
-                                    const match = costHubEntries.find(c => c.company.toUpperCase() === company.toUpperCase() && String(c.posteNumber) === String(newScaffolding.posteNumber));
-                                    setNewScaffolding({
-                                        ...newScaffolding,
-                                        company,
-                                        posteDescription: match ? match.posteDescription : newScaffolding.posteDescription,
-                                        totalPrice: match ? (newScaffolding.QT || 0) * (match.priceU || 0) : newScaffolding.totalPrice
-                                    });
-                                }}
+                                onChange={e => setNewScaffolding({ ...newScaffolding, company: e.target.value })}
                                 className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm focus:ring-2 focus:ring-indigo-500/20"
                                 placeholder="Sélectionner ou saisir..."
                             />
-                            <datalist id="add-scaffolding-companies">
-                                {[...new Set(costHubEntries.map(c => c.company))].sort().map(co => (
-                                    <option key={co} value={co} />
-                                ))}
-                            </datalist>
+                            <datalist id="quick-scaff-companies">{(suggestions?.companies || []).map(v => <option key={v} value={v} />)}</datalist>
                         </div>
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Poste Number</label>
+                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Unité</label>
                             <input
                                 type="text"
-                                value={newScaffolding.posteNumber}
-                                onChange={e => {
-                                    const posteNumber = e.target.value;
-                                    if (!posteNumber) {
-                                        setNewScaffolding({ ...newScaffolding, posteNumber: '', posteDescription: '', totalPrice: 0 });
-                                    } else {
-                                        const match = costHubEntries.find(c => c.company.toUpperCase() === (newScaffolding.company || '').toUpperCase() && String(c.posteNumber) === posteNumber);
-                                        setNewScaffolding({
-                                            ...newScaffolding,
-                                            posteNumber,
-                                            posteDescription: match ? match.posteDescription : newScaffolding.posteDescription,
-                                            totalPrice: match ? (newScaffolding.QT || 0) * (match.priceU || 0) : newScaffolding.totalPrice
-                                        });
-                                    }
-                                }}
-                                className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm focus:ring-2 focus:ring-indigo-500/20"
-                                placeholder="Ex: 12345..."
+                                list="quick-scaff-unites"
+                                value={newScaffolding.unite || ''}
+                                onChange={e => setNewScaffolding({ ...newScaffolding, unite: e.target.value })}
+                                className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
+                                placeholder="Ex: m³, m², Forfait..."
                             />
+                            <datalist id="quick-scaff-unites">{(suggestions?.unites || []).map(v => <option key={v} value={v} />)}</datalist>
                         </div>
                         <div className="space-y-2">
                             <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Quantity (QT)</label>
@@ -253,15 +259,38 @@ export const QuickAddScaffoldingModal: React.FC<CostModalProps> = ({ isOpen, onC
                                 value={newScaffolding.QT}
                                 onChange={e => {
                                     const QT = parseFloat(e.target.value) || 0;
-                                    const match = costHubEntries.find(c => c.company.toUpperCase() === (newScaffolding.company || '').toUpperCase() && String(c.posteNumber) === String(newScaffolding.posteNumber));
-                                    setNewScaffolding({ ...newScaffolding, QT, totalPrice: match ? QT * (match.priceU || 0) : 0 });
+                                    setNewScaffolding({ ...newScaffolding, QT, totalPrice: (QT * (newScaffolding.priceU || 0)) + (newScaffolding.additionalCost || 0) });
                                 }}
                                 className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
                             />
                         </div>
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Price</label>
-                            <div className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-indigo-400 font-black text-sm tabular-nums">
+                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Prix Unitaire (Prix U)</label>
+                            <input
+                                type="number"
+                                value={newScaffolding.priceU || 0}
+                                onChange={e => {
+                                    const priceU = parseFloat(e.target.value) || 0;
+                                    setNewScaffolding({ ...newScaffolding, priceU, totalPrice: ((newScaffolding.QT || 0) * priceU) + (newScaffolding.additionalCost || 0) });
+                                }}
+                                className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
+                            />
+                        </div>
+                        <div className="space-y-2">
+                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Additional Cost</label>
+                            <input
+                                type="number"
+                                value={newScaffolding.additionalCost || 0}
+                                onChange={e => {
+                                    const additionalCost = parseFloat(e.target.value) || 0;
+                                    setNewScaffolding({ ...newScaffolding, additionalCost, totalPrice: ((newScaffolding.QT || 0) * (newScaffolding.priceU || 0)) + additionalCost });
+                                }}
+                                className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
+                            />
+                        </div>
+                        <div className="space-y-2">
+                            <label className="text-[10px] font-black text-emerald-400 uppercase tracking-widest ml-1">Total Price (Auto)</label>
+                            <div className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-emerald-400 font-black text-sm tabular-nums">
                                 {new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2 }).format(newScaffolding.totalPrice || 0)} MAD
                             </div>
                         </div>
@@ -272,7 +301,7 @@ export const QuickAddScaffoldingModal: React.FC<CostModalProps> = ({ isOpen, onC
                                 <option value="1">PRÊT (R)</option>
                             </select>
                         </div>
-                        <div className="md:col-span-1 space-y-2">
+                        <div className="md:col-span-2 space-y-2">
                             <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Commentaire</label>
                             <input
                                 type="text"
@@ -281,15 +310,6 @@ export const QuickAddScaffoldingModal: React.FC<CostModalProps> = ({ isOpen, onC
                                 className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm italic"
                                 placeholder="Observations..."
                             />
-                        </div>
-                        <div className="md:col-span-2 space-y-2">
-                            <label className="text-[10px] font-black text-blue-400 uppercase tracking-widest ml-1 flex items-center gap-2">
-                                <span>Poste Description</span>
-                                <span className="text-[8px] bg-blue-500/10 text-blue-400 border border-blue-500/20 px-2 py-0.5 rounded-full font-black">AUTO</span>
-                            </label>
-                            <div className="w-full bg-slate-900/30 border border-blue-500/10 rounded-2xl px-5 py-4 text-blue-400 text-sm font-bold min-h-[56px] leading-relaxed">
-                                {newScaffolding.posteDescription || <span className="text-slate-600 italic font-normal">Entrez Company + Poste Number pour auto-remplir...</span>}
-                            </div>
                         </div>
                     </div>
                 </div>
@@ -302,26 +322,35 @@ export const QuickAddScaffoldingModal: React.FC<CostModalProps> = ({ isOpen, onC
     );
 };
 
-export const QuickAddHandlingModal: React.FC<CostModalProps> = ({ isOpen, onClose, task, onSave, costHubEntries }) => {
+export const QuickAddHandlingModal: React.FC<CostModalProps> = ({ isOpen, onClose, task, onSave, suggestions }) => {
     const [newHandling, setNewHandling] = useState<Partial<HandlingRecord>>({
         OT: String(task.OT || ''),
-        company: '',
+        company: String(task.COMPANY || ''),
         handlingType: '',
-        posteNumber: '',
+        unite: '',
+        QT: 0,
         hours: 0,
+        priceU: 0,
         additionalCost: 0,
         totalPrice: 0,
         readiness: 0,
-        comment: '',
-        posteDescription: ''
+        comment: ''
     });
 
     if (!isOpen) return null;
 
     const handleSaveHandling = () => {
+        const qt = Number(newHandling.QT ?? newHandling.hours) || 0;
+        const priceU = Number(newHandling.priceU) || 0;
+        const additionalCost = Number(newHandling.additionalCost) || 0;
         onSave({
             id: Date.now().toString(),
-            ...newHandling
+            ...newHandling,
+            QT: qt,
+            hours: qt,
+            priceU,
+            additionalCost,
+            totalPrice: (qt * priceU) + additionalCost
         });
         onClose();
     };
@@ -343,66 +372,60 @@ export const QuickAddHandlingModal: React.FC<CostModalProps> = ({ isOpen, onClos
                             <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Company</label>
                             <input
                                 type="text"
-                                list="add-handling-companies"
+                                list="quick-hand-companies"
                                 value={newHandling.company}
-                                onChange={e => {
-                                    const company = e.target.value;
-                                    const match = costHubEntries.find(c => c.company.toUpperCase() === company.toUpperCase() && String(c.posteNumber) === String(newHandling.posteNumber));
-                                    setNewHandling({ 
-                                        ...newHandling, 
-                                        company, 
-                                        posteDescription: match ? match.posteDescription : newHandling.posteDescription,
-                                        totalPrice: (match ? (newHandling.hours || 0) * (match.priceU || 0) : 0) + (newHandling.additionalCost || 0)
-                                    });
-                                }}
+                                onChange={e => setNewHandling({ ...newHandling, company: e.target.value })}
                                 className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm focus:ring-2 focus:ring-purple-500/20"
                                 placeholder="Sélectionner ou saisir..."
                             />
-                            <datalist id="add-handling-companies">
-                                {[...new Set(costHubEntries.map(c => c.company))].sort().map(co => (
-                                    <option key={co} value={co} />
-                                ))}
-                            </datalist>
+                            <datalist id="quick-hand-companies">{(suggestions?.companies || []).map(v => <option key={v} value={v} />)}</datalist>
                         </div>
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Handling Type</label>
-                            <input type="text" value={newHandling.handlingType} onChange={e => setNewHandling({ ...newHandling, handlingType: e.target.value })} className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" />
+                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Handling Type (Engin)</label>
+                            <input type="text" list="quick-handling-types" value={newHandling.handlingType} onChange={e => setNewHandling({ ...newHandling, handlingType: e.target.value })} placeholder="Ex: Grue 50T, Nacelle, Chariot..." className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" />
+                            <datalist id="quick-handling-types">{(suggestions?.handlingTypes || []).map(v => <option key={v} value={v} />)}</datalist>
                         </div>
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Poste Number</label>
+                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Unité</label>
                             <input
                                 type="text"
-                                value={newHandling.posteNumber}
+                                list="quick-hand-unites"
+                                value={newHandling.unite || ''}
+                                onChange={e => setNewHandling({ ...newHandling, unite: e.target.value })}
+                                className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
+                                placeholder="Ex: H, Jour, Levage..."
+                            />
+                            <datalist id="quick-hand-unites">{(suggestions?.unites || []).map(v => <option key={v} value={v} />)}</datalist>
+                        </div>
+                        <div className="space-y-2">
+                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Quantité (QT)</label>
+                            <input
+                                type="number"
+                                value={newHandling.QT ?? newHandling.hours ?? 0}
                                 onChange={e => {
-                                    const posteNumber = e.target.value;
-                                    if (!posteNumber) {
-                                        setNewHandling({ ...newHandling, posteNumber: '', posteDescription: '', totalPrice: newHandling.additionalCost || 0 });
-                                    } else {
-                                        const match = costHubEntries.find(c => c.company.toUpperCase() === (newHandling.company || '').toUpperCase() && String(c.posteNumber) === posteNumber);
-                                        setNewHandling({ 
-                                            ...newHandling, 
-                                            posteNumber, 
-                                            posteDescription: match ? match.posteDescription : newHandling.posteDescription,
-                                            totalPrice: (match ? (newHandling.hours || 0) * (match.priceU || 0) : 0) + (newHandling.additionalCost || 0)
-                                        });
-                                    }
+                                    const qt = parseFloat(e.target.value) || 0;
+                                    setNewHandling({
+                                        ...newHandling,
+                                        QT: qt,
+                                        hours: qt,
+                                        totalPrice: (qt * (newHandling.priceU || 0)) + (newHandling.additionalCost || 0)
+                                    });
                                 }}
-                                className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm focus:ring-2 focus:ring-purple-500/20"
-                                placeholder="Ex: 12345..."
+                                className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
                             />
                         </div>
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Hours</label>
+                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Prix Unitaire (Prix U)</label>
                             <input
                                 type="number"
-                                value={newHandling.hours}
+                                value={newHandling.priceU || 0}
                                 onChange={e => {
-                                    const hours = parseFloat(e.target.value) || 0;
-                                    const match = costHubEntries.find(c => c.company.toUpperCase() === (newHandling.company || '').toUpperCase() && String(c.posteNumber) === String(newHandling.posteNumber));
+                                    const priceU = parseFloat(e.target.value) || 0;
+                                    const qt = newHandling.QT ?? newHandling.hours ?? 0;
                                     setNewHandling({
                                         ...newHandling,
-                                        hours,
-                                        totalPrice: (match ? hours * (match.priceU || 0) : 0) + (newHandling.additionalCost || 0)
+                                        priceU,
+                                        totalPrice: (qt * priceU) + (newHandling.additionalCost || 0)
                                     });
                                 }}
                                 className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
@@ -412,14 +435,14 @@ export const QuickAddHandlingModal: React.FC<CostModalProps> = ({ isOpen, onClos
                             <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Additional Cost</label>
                             <input
                                 type="number"
-                                value={newHandling.additionalCost}
+                                value={newHandling.additionalCost || 0}
                                 onChange={e => {
                                     const additionalCost = parseFloat(e.target.value) || 0;
-                                    const match = costHubEntries.find(c => c.company.toUpperCase() === (newHandling.company || '').toUpperCase() && String(c.posteNumber) === String(newHandling.posteNumber));
+                                    const qt = newHandling.QT ?? newHandling.hours ?? 0;
                                     setNewHandling({
                                         ...newHandling,
                                         additionalCost,
-                                        totalPrice: (match ? (newHandling.hours || 0) * (match.priceU || 0) : 0) + additionalCost
+                                        totalPrice: (qt * (newHandling.priceU || 0)) + additionalCost
                                     });
                                 }}
                                 className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
@@ -438,7 +461,7 @@ export const QuickAddHandlingModal: React.FC<CostModalProps> = ({ isOpen, onClos
                                 <option value="1">PRÊT (R)</option>
                             </select>
                         </div>
-                        <div className="md:col-span-1 space-y-2">
+                        <div className="md:col-span-2 space-y-2">
                             <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Commentaire</label>
                             <input
                                 type="text"
@@ -447,15 +470,6 @@ export const QuickAddHandlingModal: React.FC<CostModalProps> = ({ isOpen, onClos
                                 className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm italic"
                                 placeholder="Observations..."
                             />
-                        </div>
-                        <div className="md:col-span-2 space-y-2">
-                            <label className="text-[10px] font-black text-purple-400 uppercase tracking-widest ml-1 flex items-center gap-2">
-                                <span>Poste Description</span>
-                                <span className="text-[8px] bg-purple-500/10 text-purple-400 border border-purple-500/20 px-2 py-0.5 rounded-full font-black">AUTO</span>
-                            </label>
-                            <div className="w-full bg-slate-900/30 border border-purple-500/10 rounded-2xl px-5 py-4 text-purple-300 text-sm font-bold min-h-[56px] leading-relaxed">
-                                {newHandling.posteDescription || <span className="text-slate-600 italic font-normal">Entrez Company + Poste Number pour auto-remplir...</span>}
-                            </div>
                         </div>
                     </div>
                 </div>
@@ -468,7 +482,7 @@ export const QuickAddHandlingModal: React.FC<CostModalProps> = ({ isOpen, onClos
     );
 };
 
-export const QuickAddPermitModal: React.FC<BaseModalProps> = ({ isOpen, onClose, task, onSave }) => {
+export const QuickAddPermitModal: React.FC<BaseModalProps> = ({ isOpen, onClose, task, onSave, suggestions }) => {
     const [newPermit, setNewPermit] = useState<Partial<PermitRecord>>({
         OT: String(task.OT || ''),
         permitName: '',
@@ -478,9 +492,12 @@ export const QuickAddPermitModal: React.FC<BaseModalProps> = ({ isOpen, onClose,
     if (!isOpen) return null;
 
     const handleSavePermit = () => {
+        if (!newPermit.permitName?.trim()) return;
         onSave({
             id: Date.now().toString(),
-            ...newPermit
+            OT: String(newPermit.OT || '').trim(),
+            permitName: newPermit.permitName.trim(),
+            readiness: newPermit.readiness ?? 0
         });
         onClose();
     };
@@ -500,7 +517,8 @@ export const QuickAddPermitModal: React.FC<BaseModalProps> = ({ isOpen, onClose,
                         </div>
                         <div className="space-y-2">
                             <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Permit Name</label>
-                            <input type="text" value={newPermit.permitName} onChange={e => setNewPermit({ ...newPermit, permitName: e.target.value })} className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" />
+                            <input type="text" list="quick-permit-names" value={newPermit.permitName} onChange={e => setNewPermit({ ...newPermit, permitName: e.target.value })} placeholder="Ex: Permis Feu, LOTO, Radiographie..." className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" />
+                            <datalist id="quick-permit-names">{(suggestions?.permitNames || []).map(v => <option key={v} value={v} />)}</datalist>
                         </div>
                         <div className="space-y-2">
                             <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Readiness</label>

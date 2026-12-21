@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import type { CalculationResults, AppParameters, EvaluationData, SchedulingPageState } from '../types';
+import { getUniquePermitNames, taskHasPermit, getTaskPermitReadiness } from '../services/permitUtils';
 
 // --- TYPES ---
 interface ChatMessage {
@@ -135,23 +136,22 @@ const buildProjectContext = (results: CalculationResults, parameters: AppParamet
         `OT:${p.OT}|Part:${p.sparePart}|Qty:${p.qty}|Ready:${p.readiness === 1 ? 'YES' : 'NO'}|Status:${p.status || '?'}|Criticity:${p.criticity === 1 ? 'CRITICAL' : 'STD'}|Prix:${p.totalPrice || 0}`
     );
 
-    // ── Readiness parameters ──────────────────────────────────────
-    const readinessParams = [
-        { key: 'MO Required', readKey: 'MO Readiness', label: 'Main d\'Œuvre' },
+    // ── Readiness parameters (dynamic permits) ────────────────────
+    const baseReadinessParams = [
         { key: 'Scaffolding Required', readKey: 'Scaffolding Readiness', label: 'Échafaudage' },
         { key: 'Handling required', readKey: 'Handling Readiness', label: 'Manutention' },
-        { key: 'permis Levage', readKey: 'permis Levage Readiness', label: 'Permis Levage' },
-        { key: 'permis Travail Hauteur', readKey: 'permis Travail Hauteur Readiness', label: 'Permis Hauteur' },
-        { key: 'permis Feu', readKey: 'permis Feu Readiness', label: 'Permis Feu' },
-        { key: 'permis Penetration', readKey: 'permis Penetration Readiness', label: 'Permis Pénétration' },
-        { key: 'permis Excavation', readKey: 'permis Excavation Readiness', label: 'Permis Excavation' },
-        { key: 'ADRPT Required', readKey: 'ADRPT Readiness', label: 'Work Instruction/ADRPT' },
     ];
-    const readinessSummary = readinessParams.map(rp => {
+    const readinessSummary = baseReadinessParams.map(rp => {
         const required = rawTasks.filter(t => Number(t[rp.key]) === 1).length;
         const ready = rawTasks.filter(t => Number(t[rp.key]) === 1 && Number(t[rp.readKey]) === 1).length;
         const pct = required > 0 ? ((ready / required) * 100).toFixed(1) : 'N/A';
         return `${rp.label}: ${ready}/${required} prêts (${pct}%)`;
+    });
+    getUniquePermitNames(rawTasks).forEach(permitName => {
+        const required = rawTasks.filter(t => taskHasPermit(t, permitName)).length;
+        const ready = rawTasks.filter(t => taskHasPermit(t, permitName) && getTaskPermitReadiness(t, permitName) === 1).length;
+        const pct = required > 0 ? ((ready / required) * 100).toFixed(1) : 'N/A';
+        readinessSummary.push(`${permitName}: ${ready}/${required} prêts (${pct}%)`);
     });
     // PDR readiness specifically
     const pdrReadinessPct = pdrItems.length > 0 ? ((pdrReady / pdrItems.length) * 100).toFixed(1) : 'N/A';

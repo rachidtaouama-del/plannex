@@ -27,6 +27,8 @@ import { CompanyCost } from '../types';
 import { QuickAddScaffoldingModal, QuickAddHandlingModal, QuickAddSimopsModal, QuickAddPermitModal, QuickAddPdrModal } from './QuickAddModals';
 import { PdrItemModal } from './PdrItemModal';
 import { MapTaskModal } from './MapTaskModal';
+import { exportGlobalExecutiveReportPDF } from '../services/executivePdfReportService';
+import { exportGlobalExecutiveReportPPT } from '../services/executivePptReportService';
 
 // This function assumes the xlsx library is loaded from a CDN.
 declare var XLSX: any;
@@ -136,7 +138,7 @@ const NavButton: React.FC<{
     <button
         onClick={onClick}
         disabled={disabled}
-        className={`group relative flex items-center gap-2.5 px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all duration-300 disabled:opacity-30 disabled:cursor-not-allowed ${active
+        className={`group relative flex items-center gap-2 px-3 xl:px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider xl:tracking-widest whitespace-nowrap shrink-0 transition-all duration-300 disabled:opacity-30 disabled:cursor-not-allowed ${active
             ? `${activeColor} shadow-[0_4px_12px_rgba(0,0,0,0.1)]`
             : 'text-slate-500 hover:text-white hover:bg-white/5'
             }`}
@@ -180,35 +182,35 @@ const SchedulingHeader: React.FC<{
     }, []);
 
     return (
-        <header className="bg-[#0c0c0e]/80 backdrop-blur-3xl border-b border-white/[0.08] px-8 py-5 flex items-center justify-between sticky top-0 z-50 shadow-[0_10px_40px_rgba(0,0,0,0.4)]">
-            <div className="flex items-center gap-6">
+        <header className="bg-[#0c0c0e]/80 backdrop-blur-3xl border-b border-white/[0.08] px-4 lg:px-6 py-3.5 flex items-center justify-between gap-3 sticky top-0 z-50 shadow-[0_10px_40px_rgba(0,0,0,0.4)]">
+            <div className="flex items-center gap-3 min-w-0 shrink">
                 <button
                     onClick={onBack}
-                    className="group w-11 h-11 flex items-center justify-center rounded-2xl bg-white/[0.03] border border-white/10 text-slate-400 hover:text-white hover:bg-white/10 hover:border-white/20 transition-all active:scale-95 shadow-lg"
+                    className="group w-10 h-10 shrink-0 flex items-center justify-center rounded-2xl bg-white/[0.03] border border-white/10 text-slate-400 hover:text-white hover:bg-white/10 hover:border-white/20 transition-all active:scale-95 shadow-lg"
                 >
                     <ChevronLeft className="w-5 h-5 transition-transform group-hover:-translate-x-0.5" />
                 </button>
-                <div className="flex flex-col gap-0.5">
-                    <div className="flex items-center gap-2.5">
-                        <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shadow-[0_0_10px_rgba(16,185,129,0.5)]"></div>
-                        <span className="text-[10px] font-black text-slate-400 uppercase tracking-[0.4em] mb-0.5">PlanneX Engine</span>
-                        <span className="text-[9px] font-bold text-slate-600 uppercase tracking-widest italic opacity-60">V4.2.0</span>
+                <div className="flex flex-col gap-0.5 min-w-0 max-w-[170px] xl:max-w-[240px] 2xl:max-w-none">
+                    <div className="flex items-center gap-2">
+                        <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0 shadow-[0_0_10px_rgba(16,185,129,0.5)]"></div>
+                        <span className="text-[10px] font-black text-slate-400 uppercase tracking-[0.25em] truncate">PlanneX Engine</span>
+                        <span className="text-[9px] font-bold text-slate-600 uppercase tracking-widest italic opacity-60 hidden 2xl:inline">V4.2.0</span>
                     </div>
-                    <div className="flex items-center gap-3">
-                        <h1 className="text-xl font-black text-white tracking-tight uppercase italic leading-none">
+                    <div className="flex items-center gap-2 min-w-0">
+                        <h1 className="text-base xl:text-lg font-black text-white tracking-tight uppercase italic leading-none truncate">
                             {activeStep === 'dashboard' ? 'Aperçu' : (activeStep === 'setup' ? 'Configuration' : (activeStep === 'readiness' ? 'Readiness' : (activeStep === 'pdr' ? 'PDR' : (activeStep === 'cost' ? 'Gestion Coût' : (activeStep === 'health' ? 'Health Check' : 'Ordonnancement')))))}
                         </h1>
                         {projectName && (
                             <>
-                                <span className="text-slate-700">·</span>
-                                <span className="text-[11px] font-bold text-indigo-400/70 truncate max-w-[200px]" title={projectName}>{projectName}</span>
+                                <span className="text-slate-700 shrink-0 hidden xl:inline">·</span>
+                                <span className="text-[11px] font-bold text-indigo-400/70 truncate max-w-[110px] 2xl:max-w-[180px] hidden xl:inline" title={projectName}>{projectName}</span>
                             </>
                         )}
                     </div>
                 </div>
             </div>
 
-            <div className="absolute left-1/2 -translate-x-1/2 flex items-center bg-white/[0.02] border border-white/10 rounded-2xl p-1.5 backdrop-blur-3xl shadow-[0_8px_32px_rgba(0,0,0,0.5)]">
+            <div className="flex items-center min-w-0 shrink bg-white/[0.02] border border-white/10 rounded-2xl p-1 backdrop-blur-3xl shadow-[0_8px_32px_rgba(0,0,0,0.5)] overflow-x-auto no-scrollbar">
                 <NavButton
                     active={activeStep === 'dashboard'}
                     icon={<LayoutDashboard className="w-3.5 h-3.5" />}
@@ -258,17 +260,17 @@ const SchedulingHeader: React.FC<{
                 />
             </div>
 
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-2.5 shrink-0">
                 {activeStep === 'scheduling' && (
-                    <div className="flex items-center gap-3 bg-slate-800/50 px-3 py-1.5 rounded-xl border border-white/5 shadow-inner">
-                        <div className="relative w-9 h-9 flex items-center justify-center">
+                    <div className="flex items-center gap-2.5 bg-slate-800/50 px-2.5 py-1 rounded-xl border border-white/5 shadow-inner" title={`Avancement Ordonnancement: ${Math.round(progressPercent)}%`}>
+                        <div className="relative w-9 h-9 flex items-center justify-center shrink-0">
                             <svg className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
                                 <circle cx="18" cy="18" r="16" fill="none" className="stroke-slate-700" strokeWidth="3" />
                                 <circle cx="18" cy="18" r="16" fill="none" className="stroke-emerald-500 transition-all duration-1000 ease-out" strokeWidth="3" strokeDasharray={`${progressPercent}, 100`} strokeLinecap="round" />
                             </svg>
                             <span className="absolute text-[8px] font-black text-emerald-400">{Math.round(progressPercent)}%</span>
                         </div>
-                        <div className="flex flex-col">
+                        <div className="hidden 2xl:flex flex-col">
                             <span className="text-[8px] text-slate-400 uppercase tracking-widest leading-tight">Avancement</span>
                             <span className="text-xs font-bold text-white leading-tight">Ordonnancement</span>
                         </div>
@@ -1622,7 +1624,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
     const [mapTasks, setMapTasks] = useState<SchedulingTaskData[]>(initialState?.mapTasks ?? []);
     
     // Quick Add Requirements state
-    const [quickAddTarget, setQuickAddTarget] = useState<{ task: SchedulingTaskData, type: 'PDR' | 'SCAFFOLDING' | 'HANDLING' | 'SIMOPS' | 'PERMIT' | 'MAP' } | null>(null);
+    const [quickAddTarget, setQuickAddTarget] = useState<{ task: SchedulingTaskData, type: 'PDR' | 'SCAFFOLDING' | 'HANDLING' | 'SIMOPS' | 'PERMIT' } | null>(null);
     const [openDropdownId, setOpenDropdownId] = useState<number | null>(null);
 
     // --- CRITICAL: Sync external state changes (from DataManagementPage) back into local state ---
@@ -2282,28 +2284,39 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 XLSX.utils.book_append_sheet(workbook, worksheetChrono, "Chronologie Reelle");
             }
 
-            // ── Sheet 5: Scaffolding ──────────────────────────────────────────────────────
+            // ── Sheet 5: Scaffolding (OT | Company | Scaffolding Readiness | Unite | QT | Prix U | Additional Cost | Comment) ──
             let scaffRows: any[] = [];
             if (scaffoldingRecords && scaffoldingRecords.length > 0) {
-                scaffRows = scaffoldingRecords.map(r => ({ "OT": r.OT, "Company": r.company, "Scaffolding Readiness": r.readiness, "Poste Number": r.posteNumber, "Poste Description": r.posteDescription, "QT": r.QT, "Comment": r.comment }));
-            } else {
-                tasks.filter(t => (t as any)['Scaffolding Required'] === 1 || (t as any)['Scaffolding Required'] === '1' || String((t as any)['Scaffolding Required']).toUpperCase() === 'TRUE').forEach(t => {
-                    scaffRows.push({ "OT": t.OT, "Company": t.COMPANY || "", "Scaffolding Readiness": t['Scaffolding Readiness'] || "", "Poste Number": t['POSTE NUMBER'] || t['Poste Number'] || "", "Poste Description": t['POSTE DESCRIPTION'] || t['Poste Description'] || "", "QT": t.QT || t['Quantité'] || "", "Comment": "" });
-                });
+                scaffRows = scaffoldingRecords.map(r => ({
+                    "OT": r.OT,
+                    "Company": r.company,
+                    "Scaffolding Readiness": r.readiness,
+                    "Unite": r.unite || "",
+                    "QT": r.QT,
+                    "Prix U": r.priceU || 0,
+                    "Additional Cost": r.additionalCost || 0,
+                    "Comment": r.comment || ""
+                }));
             }
-            if (scaffRows.length === 0) scaffRows = [{ "OT": "(aucune donnée)", "Company": "", "Scaffolding Readiness": "", "Poste Number": "", "Poste Description": "", "QT": "", "Comment": "" }];
+            if (scaffRows.length === 0) scaffRows = [{ "OT": "(aucune donnée)", "Company": "", "Scaffolding Readiness": "", "Unite": "", "QT": "", "Prix U": "", "Additional Cost": "", "Comment": "" }];
             XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(scaffRows), "Scaffolding");
 
-            // ── Sheet 6: Handling ─────────────────────────────────────────────────────────
+            // ── Sheet 6: Handling (OT | Company | Handling type | Handling Readiness | Unite | QT | Prix U | Additional Cost | Comment) ──
             let handlingRows: any[] = [];
             if (handlingRecords && handlingRecords.length > 0) {
-                handlingRows = handlingRecords.map(r => ({ "OT": r.OT, "Company": r.company, "Handling Type": r.handlingType, "Handling Readiness": r.readiness, "Poste Number": r.posteNumber, "Poste Description": r.posteDescription, "Hours": r.hours, "Additional Cost": r.additionalCost, "Comment": r.comment }));
-            } else {
-                tasks.filter(t => (t as any)['Handling required'] === 1 || (t as any)['Handling required'] === '1' || String((t as any)['Handling required']).toUpperCase() === 'TRUE').forEach(t => {
-                    handlingRows.push({ "OT": t.OT, "Company": t.COMPANY || "", "Handling Type": "", "Handling Readiness": t['Handling Readiness'] || "", "Poste Number": t['POSTE NUMBER'] || t['Poste Number'] || "", "Poste Description": t['POSTE DESCRIPTION'] || t['Poste Description'] || "", "Hours": "", "Additional Cost": t['Additional Cost'] || "", "Comment": "" });
-                });
+                handlingRows = handlingRecords.map(r => ({
+                    "OT": r.OT,
+                    "Company": r.company,
+                    "Handling type": r.handlingType,
+                    "Handling Readiness": r.readiness,
+                    "Unite": r.unite || "",
+                    "QT": r.QT ?? r.hours ?? 0,
+                    "Prix U": r.priceU || 0,
+                    "Additional Cost": r.additionalCost || 0,
+                    "Comment": r.comment || ""
+                }));
             }
-            if (handlingRows.length === 0) handlingRows = [{ "OT": "(aucune donnée)", "Company": "", "Handling Type": "", "Handling Readiness": "", "Poste Number": "", "Poste Description": "", "Hours": "", "Additional Cost": "", "Comment": "" }];
+            if (handlingRows.length === 0) handlingRows = [{ "OT": "(aucune donnée)", "Company": "", "Handling type": "", "Handling Readiness": "", "Unite": "", "QT": "", "Prix U": "", "Additional Cost": "", "Comment": "" }];
             XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(handlingRows), "Handling");
 
             // ── Sheet 7: Permit Hub ───────────────────────────────────────────────────────
@@ -2346,50 +2359,6 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 ? thrTasksList.map(t => ({ "OT": t.OT }))
                 : [{ "OT": "(aucune donnée)" }];
             XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(thrRows), "THR");
-
-            // ── Sheet 10: Cost Hub ────────────────────────────────────────────────────────
-            let costHubRows: any[] = [];
-            if (costHubEntries && costHubEntries.length > 0) {
-                costHubRows = costHubEntries.map(e => ({ "Company": e.company, "Cost Type": e.costType, "Poste Number": e.posteNumber, "Poste Description": e.posteDescription, "Price U": e.priceU }));
-            } else {
-                tasks.filter(t => t['PRICE FOR HH']).forEach(t => {
-                    costHubRows.push({ "Company": t.COMPANY || "", "Cost Type": "HH", "Poste Number": t['POSTE NUMBER'] || t['Poste Number'] || "", "Poste Description": t['POSTE DESCRIPTION'] || t['Poste Description'] || "", "Price U": t['PRICE FOR HH'] });
-                });
-            }
-            if (costHubRows.length === 0) costHubRows = [{ "Company": "(aucune donnée)", "Cost Type": "", "Poste Number": "", "Poste Description": "", "Price U": "" }];
-            XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(costHubRows), "Cost Hub");
-
-            // ── Sheet 11: Task Maps ───────────────────────────────────────────────────────
-            if (mapTasks && mapTasks.length > 0) {
-                const worksheetMap = XLSX.utils.json_to_sheet(mapTasks.map(task => {
-                    const t: any = { ...task };
-                    t["START DATE"] = t["START DATE"] instanceof Date ? t["START DATE"].toISOString() : (t["START DATE"] || null);
-                    t["END DATE"] = t["END DATE"] instanceof Date ? t["END DATE"].toISOString() : (t["END DATE"] || null);
-                    const mapKeysToRemove = [
-                        'pdrItems', 'scaffoldingRecords', 'handlingRecords', 'permitRecords', 'simopsRecords',
-                        'meta', 'history', 'isLastForTeam', 'isCritical', 'multiDisciplineId',
-                        'COST_TYPE', 'TASK_COST', 'MO_HH_COST', 'PRESTATION_COST', 'SCAFFOLDING_COST',
-                        'HANDLING_COST', 'PDR COST', 'TOTAL_COST', 'TOTAL TASK COST',
-                        'Scaffolding Required', 'Scaffolding Readiness', 'Handling required', 'Handling Readiness',
-                        'permisTravailHauteur', 'permis Travail Hauteur Readiness',
-                        'permisFeu', 'permis Feu Readiness',
-                        'permisPenetration', 'permis Penetration Readiness',
-                        'permisLevage', 'permis Levage Readiness',
-                        'permisExcavation', 'permis Excavation Readiness',
-                        'ADRPT Required', 'ADRPT Readiness',
-                        'PRICE FOR HH', 'MANUAL PRICE', 'Scaffolding manual Price', 'Handling manual Price',
-                        'POSTE DESCRIPTION', 'Préparatifs', 'Préparatifs Readiness', 'COMMENTAIRE HSE',
-                        'MO Required', 'MO Readiness', 'predecessor', 'sequenceOrder',
-                        'DAY', "TYPE D'EQUIPE", 'EQUIPE NUMBER', 'MAX HOUR',
-                        'isScheduled', 'isKeyEvent', 'predecessorsByName', 'successorsByName'
-                    ];
-                    mapKeysToRemove.forEach(key => delete t[key]);
-                    return t;
-                }));
-                XLSX.utils.book_append_sheet(workbook, worksheetMap, "Task Maps");
-            } else {
-                XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet([{ "OT": "(aucune donnée)" }]), "Task Maps");
-            }
 
             XLSX.writeFile(workbook, `PlanneX_Export_Complet_${new Date().toISOString().split('T')[0]}.xlsx`);
         } catch (e) {
@@ -2517,6 +2486,166 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
         setProcessingStats(null);
     }, []);
 
+
+    const quickAddSuggestions = useMemo(() => ({
+        companies: Array.from(new Set([
+            ...tasks.map(t => t.COMPANY).filter(Boolean),
+            ...scaffoldingRecords.map(r => r.company).filter(Boolean),
+            ...handlingRecords.map(r => r.company).filter(Boolean),
+        ] as string[])).sort(),
+        types: Array.from(new Set(pdrItems.map(p => p.type).filter(Boolean) as string[])).sort(),
+        unites: Array.from(new Set([
+            ...pdrItems.map(p => p.unite).filter(Boolean),
+            ...scaffoldingRecords.map(r => r.unite).filter(Boolean),
+            ...handlingRecords.map(r => r.unite).filter(Boolean),
+        ] as string[])).sort(),
+        statuses: Array.from(new Set(pdrItems.map(p => p.status).filter(Boolean) as string[])).sort(),
+        handlingTypes: Array.from(new Set(handlingRecords.map(r => r.handlingType).filter(Boolean) as string[])).sort(),
+        permitNames: Array.from(new Set(permitRecords.map(r => r.permitName).filter(Boolean) as string[])).sort(),
+    }), [tasks, pdrItems, scaffoldingRecords, handlingRecords, permitRecords]);
+
+    const handleQuickAddPDR = useCallback((record: PDRItem) => {
+        const nextPdr = [...pdrItems, record];
+        setPdrItems(nextPdr);
+        const otStr = String(record.OT || '').trim();
+        if (otStr && otStr !== '0' && otStr !== 'null' && otStr !== 'NA') {
+            const matchingPdr = nextPdr.filter(p => String(p.OT || '').trim() === otStr);
+            const otPdrCost = matchingPdr.reduce((acc, p) => acc + ((Number(p.qty) || 0) * (Number(p.priceU) || 0)), 0);
+            let assignedLead = false;
+            updateTasks(currentTasks => currentTasks.map(task => {
+                if (String(task.OT || '').trim() !== otStr) return task;
+                const isLead = !assignedLead;
+                assignedLead = true;
+                const pdrCostForTask = isLead ? otPdrCost : 0;
+                const dataCost = task['DATA_COST'] !== undefined
+                    ? Number(task['DATA_COST']) || 0
+                    : ((Number(task['QT']) || 0) * (Number(task['Prix U']) || 0)) + (Number(task['Additional Cost']) || 0);
+                const scaffCost = Number(task['SCAFFOLDING COST']) || 0;
+                const handCost = Number(task['HANDLING COST']) || 0;
+                return {
+                    ...task,
+                    pdrItems: matchingPdr,
+                    'PDR COST': pdrCostForTask,
+                    TOTAL_COST: dataCost + scaffCost + handCost + pdrCostForTask
+                };
+            }));
+        }
+        setQuickAddTarget(null);
+        setNotification({ message: `PDR ajouté à l'OT ${otStr || '—'} et synchronisé avec la base de données.`, type: 'success' });
+        setTimeout(() => setNotification(null), 3500);
+    }, [pdrItems, updateTasks]);
+
+    const handleQuickAddPermit = useCallback((record: any) => {
+        const nextPermits = [...permitRecords, record];
+        setPermitRecords(nextPermits);
+        const otStr = String(record.OT || '').trim();
+        if (otStr && otStr !== '0' && otStr !== 'null' && otStr !== 'NA') {
+            const relevantPermits = nextPermits.filter(p => String(p.OT || '').trim() === otStr);
+            updateTasks(currentTasks => currentTasks.map(task => {
+                if (String(task.OT || '').trim() !== otStr) return task;
+                const nextTask: any = { ...task, permitRecords: relevantPermits };
+                const checkPermit = (keywords: string[]) => relevantPermits.filter(p => {
+                    const name = (p.permitName || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+                    return keywords.some(kw => name.includes(kw));
+                });
+                const feu = checkPermit(['feu', 'hot', 'chaud']);
+                const pen = checkPermit(['penetration', 'confine', 'confined']);
+                const fou = checkPermit(['fouille', 'excavation']);
+                const lev = checkPermit(['levage', 'lifting']);
+                const con = checkPermit(['consignation', 'loto', 'electrique', 'elect']);
+                nextTask['Permis de Feu'] = feu.length > 0 ? 1 : 0;
+                nextTask['Permis de Feu Readiness'] = feu.length > 0 && feu.every(p => p.readiness === 1) ? 1 : 0;
+                nextTask['Permis de Pénétration'] = pen.length > 0 ? 1 : 0;
+                nextTask['Permis de Pénétration Readiness'] = pen.length > 0 && pen.every(p => p.readiness === 1) ? 1 : 0;
+                nextTask['Permis de Fouille'] = fou.length > 0 ? 1 : 0;
+                nextTask['Permis de Fouille Readiness'] = fou.length > 0 && fou.every(p => p.readiness === 1) ? 1 : 0;
+                nextTask['Permis de Levage'] = lev.length > 0 ? 1 : 0;
+                nextTask['Permis de Levage Readiness'] = lev.length > 0 && lev.every(p => p.readiness === 1) ? 1 : 0;
+                nextTask['Consignation'] = con.length > 0 ? 1 : 0;
+                nextTask['Consignation Readiness'] = con.length > 0 && con.every(p => p.readiness === 1) ? 1 : 0;
+                return nextTask;
+            }));
+        }
+        setQuickAddTarget(null);
+        setNotification({ message: `Permis « ${record.permitName} » ajouté à l'OT ${otStr || '—'} et synchronisé.`, type: 'success' });
+        setTimeout(() => setNotification(null), 3500);
+    }, [permitRecords, updateTasks]);
+
+    const handleQuickAddScaffolding = useCallback((record: any) => {
+        const nextScaffolding = [...scaffoldingRecords, record];
+        setScaffoldingRecords(nextScaffolding);
+        const otStr = String(record.OT || '').trim();
+        if (otStr && otStr !== '0' && otStr !== 'null' && otStr !== 'NA') {
+            const matching = nextScaffolding.filter(r => String(r.OT || '').trim() === otStr);
+            const otScaffCost = matching.reduce((acc, r) => acc + (Number(r.totalPrice) || 0), 0);
+            const isReady = matching.length > 0 && matching.every(r => r.readiness === 1) ? 1 : 0;
+            let assignedLead = false;
+            updateTasks(currentTasks => currentTasks.map(task => {
+                if (String(task.OT || '').trim() !== otStr) return task;
+                const isLead = !assignedLead;
+                assignedLead = true;
+                const scaffCostForTask = isLead ? otScaffCost : 0;
+                const dataCost = task['DATA_COST'] !== undefined
+                    ? Number(task['DATA_COST']) || 0
+                    : ((Number(task['QT']) || 0) * (Number(task['Prix U']) || 0)) + (Number(task['Additional Cost']) || 0);
+                const handCost = Number(task['HANDLING COST']) || 0;
+                const pdrCost = Number(task['PDR COST']) || 0;
+                return {
+                    ...task,
+                    scaffoldingRecords: matching,
+                    'Scaffolding Required': 1,
+                    'Scaffolding Readiness': isReady,
+                    'SCAFFOLDING COST': scaffCostForTask,
+                    TOTAL_COST: dataCost + scaffCostForTask + handCost + pdrCost
+                };
+            }));
+        }
+        setQuickAddTarget(null);
+        setNotification({ message: `Échafaudage ajouté à l'OT ${otStr || '—'} et synchronisé.`, type: 'success' });
+        setTimeout(() => setNotification(null), 3500);
+    }, [scaffoldingRecords, updateTasks]);
+
+    const handleQuickAddHandling = useCallback((record: any) => {
+        const nextHandling = [...handlingRecords, record];
+        setHandlingRecords(nextHandling);
+        const otStr = String(record.OT || '').trim();
+        if (otStr && otStr !== '0' && otStr !== 'null' && otStr !== 'NA') {
+            const matching = nextHandling.filter(r => String(r.OT || '').trim() === otStr);
+            const otHandCost = matching.reduce((acc, r) => acc + (Number(r.totalPrice) || 0), 0);
+            const isReady = matching.length > 0 && matching.every(r => r.readiness === 1) ? 1 : 0;
+            let assignedLead = false;
+            updateTasks(currentTasks => currentTasks.map(task => {
+                if (String(task.OT || '').trim() !== otStr) return task;
+                const isLead = !assignedLead;
+                assignedLead = true;
+                const handCostForTask = isLead ? otHandCost : 0;
+                const dataCost = task['DATA_COST'] !== undefined
+                    ? Number(task['DATA_COST']) || 0
+                    : ((Number(task['QT']) || 0) * (Number(task['Prix U']) || 0)) + (Number(task['Additional Cost']) || 0);
+                const scaffCost = Number(task['SCAFFOLDING COST']) || 0;
+                const pdrCost = Number(task['PDR COST']) || 0;
+                return {
+                    ...task,
+                    handlingRecords: matching,
+                    'Handling Required': 1,
+                    'Handling Readiness': isReady,
+                    'HANDLING COST': handCostForTask,
+                    TOTAL_COST: dataCost + scaffCost + handCostForTask + pdrCost
+                };
+            }));
+        }
+        setQuickAddTarget(null);
+        setNotification({ message: `Manutention ajoutée à l'OT ${otStr || '—'} et synchronisée.`, type: 'success' });
+        setTimeout(() => setNotification(null), 3500);
+    }, [handlingRecords, updateTasks]);
+
+    const handleQuickAddSimops = useCallback((record: any) => {
+        const nextSimops = [...simopsRecords, record];
+        setSimopsRecords(nextSimops);
+        setQuickAddTarget(null);
+        setNotification({ message: `SIMOPS ajouté à l'OT ${record.OT || '—'} et synchronisé.`, type: 'success' });
+        setTimeout(() => setNotification(null), 3500);
+    }, [simopsRecords]);
 
     const handleUpdatePDR = (updatedPDR: PDRItem[]) => {
         setPdrItems(updatedPDR);
@@ -3380,6 +3509,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                     permisPenetration: t.permisPenetration,
                     permisLevage: t.permisLevage,
                     permisExcavation: t.permisExcavation,
+                    permitRecords: t.permitRecords || [],
                     preparatifs: t.Préparatifs || '',
                     isKeyEvent: t.isKeyEvent,
                     maintenanceType: t['Type de Maintenance'],
@@ -4072,6 +4202,23 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                         onBack={onBack}
                         results={calculationResults}
                         onNavigateToPortal={onNavigateToPortal}
+                        projectName={projectName}
+                        onExportGlobalPDF={() => exportGlobalExecutiveReportPDF({
+                            tasks,
+                            pdrItems: allPdrItems,
+                            scaffoldingRecords,
+                            handlingRecords,
+                            shutdownParams,
+                            projectName,
+                        })}
+                        onExportGlobalPPT={() => exportGlobalExecutiveReportPPT({
+                            tasks,
+                            pdrItems: allPdrItems,
+                            scaffoldingRecords,
+                            handlingRecords,
+                            shutdownParams,
+                            projectName,
+                        })}
                     />
                 ) : (
                     // shutdownParams is null — redirect to setup to re-upload the file
@@ -4098,9 +4245,47 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                     onTaskUpdate={(taskId, updates) => {
                         updateTasks(current => current.map(t => t.id === taskId ? { ...t, ...updates } : t));
                     }}
+                    projectName={projectName}
+                    onExportGlobalPDF={() => exportGlobalExecutiveReportPDF({
+                        tasks,
+                        pdrItems: allPdrItems,
+                        scaffoldingRecords,
+                        handlingRecords,
+                        shutdownParams,
+                        projectName,
+                    })}
+                    onExportGlobalPPT={() => exportGlobalExecutiveReportPPT({
+                        tasks,
+                        pdrItems: allPdrItems,
+                        scaffoldingRecords,
+                        handlingRecords,
+                        shutdownParams,
+                        projectName,
+                    })}
                 />
             ) : step === 'pdr' ? (
-                <PreparatifManagement pdrItems={allPdrItems} tasks={tasks} onUpdatePDR={handleUpdatePDR} />
+                <PreparatifManagement
+                    pdrItems={allPdrItems}
+                    tasks={tasks}
+                    onUpdatePDR={handleUpdatePDR}
+                    projectName={projectName}
+                    onExportGlobalPDF={() => exportGlobalExecutiveReportPDF({
+                        tasks,
+                        pdrItems: allPdrItems,
+                        scaffoldingRecords,
+                        handlingRecords,
+                        shutdownParams,
+                        projectName,
+                    })}
+                    onExportGlobalPPT={() => exportGlobalExecutiveReportPPT({
+                        tasks,
+                        pdrItems: allPdrItems,
+                        scaffoldingRecords,
+                        handlingRecords,
+                        shutdownParams,
+                        projectName,
+                    })}
+                />
             ) : step === 'cost' ? (
                 <CostControlPage
                     tasks={tasks}
@@ -4111,6 +4296,23 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                     handlingRecords={handlingRecords}
                     pdrItems={allPdrItems}
                     onBack={() => setStep('dashboard')}
+                    projectName={projectName}
+                    onExportGlobalPDF={() => exportGlobalExecutiveReportPDF({
+                        tasks,
+                        pdrItems: allPdrItems,
+                        scaffoldingRecords,
+                        handlingRecords,
+                        shutdownParams,
+                        projectName,
+                    })}
+                    onExportGlobalPPT={() => exportGlobalExecutiveReportPPT({
+                        tasks,
+                        pdrItems: allPdrItems,
+                        scaffoldingRecords,
+                        handlingRecords,
+                        shutdownParams,
+                        projectName,
+                    })}
                 />
             ) : step === 'health' ? (
                 <ScheduleHealthPage
@@ -4220,7 +4422,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                             </div>
 
                             {/* Action Bar */}
-                            <div className="bg-slate-900/80 backdrop-blur-xl p-4 rounded-t-3xl border-x border-t border-white/10 flex flex-col lg:flex-row justify-between items-center gap-6 relative z-30 shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
+                            <div className="bg-slate-900/80 backdrop-blur-xl p-4 rounded-t-3xl border-x border-t border-white/10 flex flex-col lg:flex-row justify-between items-center gap-6 relative z-[45] shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
                                 <div className="flex flex-wrap items-center gap-3">
                                     {/* View Group */}
                                     <div className="flex items-center bg-black/40 rounded-2xl p-1.5 border border-white/5 shadow-inner">
@@ -4384,7 +4586,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
 
                             {/* Table */}
                             <div
-                                className="overflow-auto bg-slate-900 rounded-b-3xl border-x border-b border-white/10 relative custom-scrollbar shadow-2xl"
+                                className="overflow-auto bg-slate-900 rounded-b-3xl border-x border-b border-white/10 relative z-10 custom-scrollbar shadow-2xl"
                                 style={{ height: '700px' }}
                                 ref={tableContainerRef}
                                 onScroll={handleTableScroll}
@@ -4545,11 +4747,10 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                                                                 <div className="absolute top-full left-0 mt-2 w-56 bg-slate-800 border border-indigo-500/30 rounded-xl shadow-[0_20px_50px_rgba(0,0,0,0.8)] overflow-hidden z-[200] text-left">
                                                                     <div className="p-1.5">
                                                                         <button onClick={() => { setQuickAddTarget({ task, type: 'PDR' }); setOpenDropdownId(null); }} className="w-full text-left px-3 py-2.5 text-xs font-semibold text-slate-200 hover:text-white hover:bg-white/10 rounded-lg flex items-center gap-3 transition-colors">📦 Ajouter PDR</button>
+                                                                        <button onClick={() => { setQuickAddTarget({ task, type: 'PERMIT' }); setOpenDropdownId(null); }} className="w-full text-left px-3 py-2.5 text-xs font-semibold text-slate-200 hover:text-white hover:bg-white/10 rounded-lg flex items-center gap-3 transition-colors">📋 Ajouter Permis</button>
                                                                         <button onClick={() => { setQuickAddTarget({ task, type: 'SCAFFOLDING' }); setOpenDropdownId(null); }} className="w-full text-left px-3 py-2.5 text-xs font-semibold text-slate-200 hover:text-white hover:bg-white/10 rounded-lg flex items-center gap-3 transition-colors">🏗️ Ajouter Échafaudage</button>
                                                                         <button onClick={() => { setQuickAddTarget({ task, type: 'HANDLING' }); setOpenDropdownId(null); }} className="w-full text-left px-3 py-2.5 text-xs font-semibold text-slate-200 hover:text-white hover:bg-white/10 rounded-lg flex items-center gap-3 transition-colors">🚚 Ajouter Manutention</button>
                                                                         <button onClick={() => { setQuickAddTarget({ task, type: 'SIMOPS' }); setOpenDropdownId(null); }} className="w-full text-left px-3 py-2.5 text-xs font-semibold text-slate-200 hover:text-white hover:bg-white/10 rounded-lg flex items-center gap-3 transition-colors">⚡ Ajouter SIMOPS</button>
-                                                                        <button onClick={() => { setQuickAddTarget({ task, type: 'PERMIT' }); setOpenDropdownId(null); }} className="w-full text-left px-3 py-2.5 text-xs font-semibold text-slate-200 hover:text-white hover:bg-white/10 rounded-lg flex items-center gap-3 transition-colors">📋 Ajouter Permis</button>
-                                                                        <button onClick={() => { setQuickAddTarget({ task, type: 'MAP' }); setOpenDropdownId(null); }} className="w-full text-left px-3 py-2.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 rounded-lg flex items-center gap-3 transition-colors">📍 Nouvelle Tâche Map</button>
                                                                     </div>
                                                                 </div>
                                                             )}
@@ -4619,26 +4820,19 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 </div>
             )}
             {quickAddTarget?.type === 'SCAFFOLDING' && (
-                <QuickAddScaffoldingModal isOpen={true} onClose={() => setQuickAddTarget(null)} task={quickAddTarget.task} onSave={(r) => { setScaffoldingRecords(prev => [...prev, r]); setQuickAddTarget(null); }} costHubEntries={costHubEntries} />
+                <QuickAddScaffoldingModal isOpen={true} onClose={() => setQuickAddTarget(null)} task={quickAddTarget.task} onSave={handleQuickAddScaffolding} suggestions={quickAddSuggestions} />
             )}
             {quickAddTarget?.type === 'HANDLING' && (
-                <QuickAddHandlingModal isOpen={true} onClose={() => setQuickAddTarget(null)} task={quickAddTarget.task} onSave={(r) => { setHandlingRecords(prev => [...prev, r]); setQuickAddTarget(null); }} costHubEntries={costHubEntries} />
+                <QuickAddHandlingModal isOpen={true} onClose={() => setQuickAddTarget(null)} task={quickAddTarget.task} onSave={handleQuickAddHandling} suggestions={quickAddSuggestions} />
             )}
             {quickAddTarget?.type === 'SIMOPS' && (
-                <QuickAddSimopsModal isOpen={true} onClose={() => setQuickAddTarget(null)} task={quickAddTarget.task} onSave={(r) => { setSimopsRecords(prev => [...prev, r]); setQuickAddTarget(null); }} />
+                <QuickAddSimopsModal isOpen={true} onClose={() => setQuickAddTarget(null)} task={quickAddTarget.task} onSave={handleQuickAddSimops} />
             )}
             {quickAddTarget?.type === 'PERMIT' && (
-                <QuickAddPermitModal isOpen={true} onClose={() => setQuickAddTarget(null)} task={quickAddTarget.task} onSave={(r) => { setPermitRecords(prev => [...prev, r]); setQuickAddTarget(null); }} />
+                <QuickAddPermitModal isOpen={true} onClose={() => setQuickAddTarget(null)} task={quickAddTarget.task} onSave={handleQuickAddPermit} suggestions={quickAddSuggestions} />
             )}
             {quickAddTarget?.type === 'PDR' && (
-                <QuickAddPdrModal isOpen={true} onClose={() => setQuickAddTarget(null)} task={quickAddTarget.task} onSave={(r) => { setPdrItems(prev => [...prev, r]); setQuickAddTarget(null); }} />
-            )}
-            {quickAddTarget?.type === 'MAP' && (
-                <MapTaskModal isOpen={true} onClose={() => setQuickAddTarget(null)} editingTask={{
-                    ...quickAddTarget.task,
-                    latitude: 0,
-                    longitude: 0
-                }} onSave={(r) => { setMapTasks(prev => [...prev, r]); setQuickAddTarget(null); }} />
+                <QuickAddPdrModal isOpen={true} onClose={() => setQuickAddTarget(null)} task={quickAddTarget.task} onSave={handleQuickAddPDR} suggestions={quickAddSuggestions} />
             )}
 
         </div>

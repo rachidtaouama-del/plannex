@@ -103,8 +103,8 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
     const [newSimops, setNewSimops] = useState<SimopsRecord>({ OT: '', simopsOT: '' });
     const [newPDR, setNewPDR] = useState<PDRItem>({ id: '', OT: '', sparePart: '', unite: '', type: '', qty: 0, priceU: 0, totalPrice: 0, readiness: 0, dueDate: null, status: 'Inventory Assets' });
     const [newCost, setNewCost] = useState<CostHubEntry>({ company: '', costType: '', posteNumber: '', posteDescription: '', priceU: 0 });
-    const [newScaffolding, setNewScaffolding] = useState<ScaffoldingRecord>({ OT: '', company: '', readiness: 0, posteNumber: '', QT: 1, totalPrice: 0, comment: '' });
-    const [newHandling, setNewHandling] = useState<HandlingRecord>({ OT: '', company: '', handlingType: '', readiness: 0, posteNumber: '', hours: 0, additionalCost: 0 });
+    const [newScaffolding, setNewScaffolding] = useState<ScaffoldingRecord>({ OT: '', company: '', readiness: 0, unite: '', QT: 1, priceU: 0, additionalCost: 0, totalPrice: 0, comment: '' });
+    const [newHandling, setNewHandling] = useState<HandlingRecord>({ OT: '', company: '', handlingType: '', readiness: 0, unite: '', QT: 1, hours: 1, priceU: 0, additionalCost: 0, totalPrice: 0, comment: '' });
     const [newPermit, setNewPermit] = useState<PermitRecord>({ OT: '', permitName: '', readiness: 0 });
 
     const handleSaveSimops = () => {
@@ -144,17 +144,20 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
 
     const handleSaveScaffolding = () => {
         if (onUpdateScaffolding) {
-            onUpdateScaffolding([...scaffoldingRecords, newScaffolding]);
+            const total = ((newScaffolding.QT || 0) * (newScaffolding.priceU || 0)) + (newScaffolding.additionalCost || 0);
+            onUpdateScaffolding([...scaffoldingRecords, { ...newScaffolding, totalPrice: total }]);
             setIsAddScaffoldingModalOpen(false);
-            setNewScaffolding({ OT: '', company: '', readiness: 0, posteNumber: '', QT: 1, totalPrice: 0, comment: '' });
+            setNewScaffolding({ OT: '', company: '', readiness: 0, unite: '', QT: 1, priceU: 0, additionalCost: 0, totalPrice: 0, comment: '' });
         }
     };
 
     const handleSaveHandling = () => {
         if (onUpdateHandling) {
-            onUpdateHandling([...handlingRecords, newHandling]);
+            const qt = newHandling.QT ?? newHandling.hours ?? 0;
+            const total = (qt * (newHandling.priceU || 0)) + (newHandling.additionalCost || 0);
+            onUpdateHandling([...handlingRecords, { ...newHandling, QT: qt, hours: qt, totalPrice: total }]);
             setIsAddHandlingModalOpen(false);
-            setNewHandling({ OT: '', company: '', handlingType: '', readiness: 0, posteNumber: '', hours: 0, additionalCost: 0 });
+            setNewHandling({ OT: '', company: '', handlingType: '', readiness: 0, unite: '', QT: 1, hours: 1, priceU: 0, additionalCost: 0, totalPrice: 0, comment: '' });
         }
     };
 
@@ -173,6 +176,7 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
     const [editingScaffolding, setEditingScaffolding] = useState<ScaffoldingRecord | null>(null);
     const [editingHandling, setEditingHandling] = useState<HandlingRecord | null>(null);
     const [editingPermit, setEditingPermit] = useState<PermitRecord | null>(null);
+    const [editingPermitOriginal, setEditingPermitOriginal] = useState<PermitRecord | null>(null);
     const [viewingComment, setViewingComment] = useState<{ id: string, comment: string } | null>(null);
     const [isImporting, setIsImporting] = useState(false);
     const [currentPage, setCurrentPage] = useState(1);
@@ -314,8 +318,16 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
     const disciplines = useMemo(() => ['all', ...new Set(tasks.map(t => t.DISCIPLINE).filter(Boolean))].sort(), [tasks]);
     const families = useMemo(() => ['all', ...new Set(tasks.map(t => t.FAMILLE).filter(Boolean))].sort(), [tasks]);
     const equipments = useMemo(() => ['all', ...new Set(tasks.map(t => t['Nom Equipement']).filter(Boolean))].sort(), [tasks]);
-    const pdrTypes = useMemo(() => [...new Set(pdrItems.map(p => p.type).filter(Boolean))].sort(), [pdrItems]);
-    const pdrUnites = useMemo(() => [...new Set(pdrItems.map(p => p.unite).filter(Boolean))].sort(), [pdrItems]);
+    const pdrTypes = useMemo(() => [...new Set(pdrItems.map(p => (p.type || '').trim()).filter(Boolean))].sort(), [pdrItems]);
+    const pdrUnites = useMemo(() => [...new Set(pdrItems.map(p => (p.unite || '').trim()).filter(Boolean))].sort(), [pdrItems]);
+    const pdrStatuses = useMemo(() => [...new Set(pdrItems.map(p => (p.status || '').trim()).filter(Boolean))].sort(), [pdrItems]);
+    const permitNames = useMemo(() => [...new Set(permitRecords.map(pr => (pr.permitName || '').trim()).filter(Boolean))].sort(), [permitRecords]);
+    const handlingTypes = useMemo(() => [...new Set(handlingRecords.map(hr => (hr.handlingType || '').trim()).filter(Boolean))].sort(), [handlingRecords]);
+    const allCompanies = useMemo(() => [...new Set([
+        ...tasks.map(t => (t.COMPANY || '').trim()),
+        ...scaffoldingRecords.map(s => (s.company || '').trim()),
+        ...handlingRecords.map(h => (h.company || '').trim()),
+    ].filter(Boolean))].sort(), [tasks, scaffoldingRecords, handlingRecords]);
 
     const handleSort = (key: string) => {
         let direction: 'asc' | 'desc' = 'asc';
@@ -798,11 +810,9 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                             { id: 'tasks', label: 'Tasks Repository', icon: Database, color: 'white' },
                             { id: 'simops', label: 'SIMOPS', icon: RefreshCw, color: 'blue' },
                             { id: 'pdr', label: 'PDR Hub', icon: Package, color: 'amber' },
-                            { id: 'cost', label: 'Cost Hub', icon: Briefcase, color: 'emerald' },
                             { id: 'scaffolding', label: 'Scaffolding', icon: Tag, color: 'indigo' },
                             { id: 'handling', label: 'Handling', icon: ArrowUpDown, color: 'purple' },
                             { id: 'permits', label: 'Permit Hub', icon: CheckCircle2, color: 'sky' },
-                            { id: 'mapTasks', label: 'Task Maps', icon: MapPin, color: 'emerald' },
                         ].map((tab) => {
                             const Icon = tab.icon;
                             const isActive = activeTab === tab.id;
@@ -999,9 +1009,10 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                             <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">OT</th>
                                             <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Company</th>
                                             <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Scaffolding Readiness</th>
-                                            <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">poste Number</th>
-                                            <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Poste Description</th>
+                                            <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Unite</th>
                                             <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">QT</th>
+                                            <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Prix U</th>
+                                            <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Additional Cost</th>
                                             <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">TOTAL PRICE</th>
                                             <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Comment</th>
                                         </>
@@ -1011,9 +1022,9 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                             <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Company</th>
                                             <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Handling type</th>
                                             <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Handling Readiness</th>
-                                            <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">poste Number</th>
-                                            <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Poste Description</th>
-                                            <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">hours</th>
+                                            <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Unite</th>
+                                            <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">QT</th>
+                                            <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Prix U</th>
                                             <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Additional Cost</th>
                                             <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">TOTAL PRICE</th>
                                             <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Comment</th>
@@ -1190,12 +1201,11 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                                     <span className="text-xs font-black">{sr.readiness === 1 ? 'R' : 'P'}</span>
                                                 </div>
                                             </td>
-                                            <td className="px-8 py-6 text-slate-600 text-[10px] font-mono italic">#{sr.posteNumber}</td>
-                                            <td className="px-8 py-6">
-                                                <div className="text-slate-400 text-[10px] font-medium uppercase italic max-w-sm line-clamp-1 opacity-80">{sr.posteDescription || '-'}</div>
-                                            </td>
+                                            <td className="px-8 py-6 text-slate-400 text-[10px] font-black uppercase">{sr.unite || '-'}</td>
                                             <td className="px-8 py-6 text-white text-xs font-black tabular-nums">{sr.QT}</td>
-                                            <td className="px-8 py-6 text-emerald-400 text-[11px] font-black">{sr.totalPrice ? `${new Intl.NumberFormat('fr-FR').format(sr.totalPrice)} MAD` : '-'}</td>
+                                            <td className="px-8 py-6 text-slate-300 text-[11px] font-bold tabular-nums">{sr.priceU ? `${new Intl.NumberFormat('fr-FR').format(sr.priceU)} MAD` : '0 MAD'}</td>
+                                            <td className="px-8 py-6 text-slate-400 text-[11px] font-bold tabular-nums">{sr.additionalCost ? `${new Intl.NumberFormat('fr-FR').format(sr.additionalCost)} MAD` : '0 MAD'}</td>
+                                            <td className="px-8 py-6 text-emerald-400 text-[11px] font-black">{sr.totalPrice ? `${new Intl.NumberFormat('fr-FR').format(sr.totalPrice)} MAD` : '0 MAD'}</td>
                                             <td className="px-8 py-6 text-slate-500 text-[10px] truncate max-w-[150px] italic">{sr.comment || '-'}</td>
                                             <td className="px-8 py-6 sticky right-0 bg-black z-20 group-hover:bg-slate-900/50 transition-colors">
                                                 <div className="flex items-center justify-center gap-3">
@@ -1224,13 +1234,13 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                                 </div>
                                             </td>
                                             <td className="px-8 py-6">
-                                                <span className="text-[10px] font-black text-slate-300 font-mono tracking-widest">{hr.posteNumber}</span>
-                                            </td>
-                                            <td className="px-8 py-6">
-                                                <span className="text-[10px] font-bold text-white uppercase tracking-tight truncate max-w-[150px] block">{hr.posteDescription || '-'}</span>
+                                                <span className="text-[10px] font-black text-slate-400 uppercase">{hr.unite || '-'}</span>
                                             </td>
                                             <td className="px-8 py-6 text-center">
-                                                <span className="text-[11px] font-black text-white uppercase">{hr.hours} H</span>
+                                                <span className="text-[11px] font-black text-white tabular-nums">{hr.QT ?? hr.hours ?? 0}</span>
+                                            </td>
+                                            <td className="px-8 py-6">
+                                                <span className="text-[11px] font-bold text-slate-300 tabular-nums">{hr.priceU ? `${new Intl.NumberFormat('fr-FR').format(hr.priceU)} MAD` : '0 MAD'}</span>
                                             </td>
                                             <td className="px-8 py-6">
                                                 <span className="text-[11px] font-black text-slate-400">{hr.additionalCost || 0} MAD</span>
@@ -1263,7 +1273,7 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                             </td>
                                             <td className="px-8 py-6 sticky right-0 bg-black z-20 group-hover:bg-slate-900/50 transition-colors">
                                                 <div className="flex items-center justify-center gap-3">
-                                                    <button onClick={() => setEditingPermit(pr)} title="Modifier" className="w-10 h-10 flex items-center justify-center rounded-xl bg-slate-800/50 text-slate-400 hover:text-blue-400 hover:bg-blue-500/20 hover:scale-110 active:scale-90 transition-all border border-white/5"><Edit2 size={16} /></button>
+                                                    <button onClick={() => { setEditingPermit(pr); setEditingPermitOriginal(pr); }} title="Modifier" className="w-10 h-10 flex items-center justify-center rounded-xl bg-slate-800/50 text-slate-400 hover:text-blue-400 hover:bg-blue-500/20 hover:scale-110 active:scale-90 transition-all border border-white/5"><Edit2 size={16} /></button>
                                                     <button onClick={() => handleDeletePermit(pr)} title="Supprimer" className="w-10 h-10 flex items-center justify-center rounded-xl bg-slate-800/50 text-slate-400 hover:text-red-400 hover:bg-red-500/20 hover:scale-110 active:scale-90 transition-all border border-white/5"><Trash2 size={16} /></button>
                                                 </div>
                                             </td>
@@ -1522,15 +1532,14 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                     </div>
                                     <div className="space-y-2">
                                         <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1 text-blue-400">Statut Procurement</label>
-                                        <select
-                                            value={editingPDR.status}
-                                            onChange={e => setEditingPDR({ ...editingPDR, status: e.target.value as any })}
-                                            className="w-full bg-slate-900/50 border border-white/5 rounded-2xl px-5 py-4 text-white text-xs font-black uppercase tracking-widest focus:outline-none cursor-pointer"
-                                        >
-                                            <option value="Awaiting Process">Awaiting Process</option>
-                                            <option value="Active Tenders">Active Tenders</option>
-                                            <option value="Inventory Assets">Inventory Assets</option>
-                                        </select>
+                                        <input
+                                            type="text"
+                                            list="pdr-statuses"
+                                            value={editingPDR.status || ''}
+                                            onChange={e => setEditingPDR({ ...editingPDR, status: e.target.value })}
+                                            placeholder="Ex: En Stock, Appel d'offres..."
+                                            className="w-full bg-slate-900/50 border border-white/5 rounded-2xl px-5 py-4 text-white text-xs font-black uppercase tracking-widest focus:outline-none"
+                                        />
                                     </div>
                                 </div>
                                 <div className="space-y-2">
@@ -1653,38 +1662,22 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                         <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Company</label>
                                         <input
                                             type="text"
-                                            list="edit-scaffolding-companies"
+                                            list="all-companies"
                                             value={editingScaffolding.company}
-                                            onChange={e => {
-                                                const company = e.target.value;
-                                                const match = costHubEntries.find(c => c.company.toUpperCase() === company.toUpperCase() && String(c.posteNumber) === String(editingScaffolding.posteNumber));
-                                                setEditingScaffolding({ ...editingScaffolding, company, posteDescription: match ? match.posteDescription : editingScaffolding.posteDescription });
-                                            }}
+                                            onChange={e => setEditingScaffolding({ ...editingScaffolding, company: e.target.value })}
                                             className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm focus:ring-2 focus:ring-indigo-500/20"
                                             placeholder="Sélectionner ou saisir..."
                                         />
-                                        <datalist id="edit-scaffolding-companies">
-                                            {[...new Set(costHubEntries.map(c => c.company))].sort().map(co => (
-                                                <option key={co} value={co} />
-                                            ))}
-                                        </datalist>
                                     </div>
                                     <div className="space-y-2">
-                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Poste Number</label>
+                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Unité</label>
                                         <input
                                             type="text"
-                                            value={editingScaffolding.posteNumber}
-                                            onChange={e => {
-                                                const posteNumber = e.target.value;
-                                                if (!posteNumber) {
-                                                    setEditingScaffolding({ ...editingScaffolding, posteNumber: '', posteDescription: '' });
-                                                } else {
-                                                    const match = costHubEntries.find(c => c.company.toUpperCase() === (editingScaffolding.company || '').toUpperCase() && String(c.posteNumber) === posteNumber);
-                                                    setEditingScaffolding({ ...editingScaffolding, posteNumber, posteDescription: match ? match.posteDescription : editingScaffolding.posteDescription });
-                                                }
-                                            }}
-                                            className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm focus:ring-2 focus:ring-indigo-500/20"
-                                            placeholder="Ex: 12345..."
+                                            list="pdr-unites"
+                                            value={editingScaffolding.unite || ''}
+                                            onChange={e => setEditingScaffolding({ ...editingScaffolding, unite: e.target.value })}
+                                            className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
+                                            placeholder="Ex: m³, m², Forfait..."
                                         />
                                     </div>
                                     <div className="space-y-2">
@@ -1694,28 +1687,52 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                             value={editingScaffolding.QT}
                                             onChange={e => {
                                                 const QT = parseFloat(e.target.value) || 0;
-                                                const match = costHubEntries.find(c => c.company.toUpperCase() === (editingScaffolding.company || '').toUpperCase() && String(c.posteNumber) === String(editingScaffolding.posteNumber));
                                                 setEditingScaffolding({
                                                     ...editingScaffolding,
                                                     QT,
-                                                    totalPrice: match ? QT * (match.priceU || 0) : editingScaffolding.totalPrice
+                                                    totalPrice: (QT * (editingScaffolding.priceU || 0)) + (editingScaffolding.additionalCost || 0)
                                                 });
                                             }}
                                             className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm focus:ring-2 focus:ring-amber-500/20"
                                         />
                                     </div>
-                                    <div className="md:col-span-2 space-y-2">
-                                        <label className="text-[10px] font-black text-blue-400 uppercase tracking-widest ml-1 flex items-center gap-2">
-                                            <span>Poste Description</span>
-                                            <span className="text-[8px] bg-blue-500/10 text-blue-400 border border-blue-500/20 px-2 py-0.5 rounded-full font-black">AUTO</span>
-                                        </label>
-                                        <div className="w-full bg-slate-900/30 border border-blue-500/10 rounded-2xl px-5 py-4 text-blue-400 text-sm font-bold min-h-[56px] leading-relaxed">
-                                            {editingScaffolding.posteDescription || <span className="text-slate-600 italic font-normal">Entrez Company + Poste Number pour auto-remplir...</span>}
-                                        </div>
+                                    <div className="space-y-2">
+                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Prix Unitaire (Prix U)</label>
+                                        <input
+                                            type="number"
+                                            value={editingScaffolding.priceU || 0}
+                                            onChange={e => {
+                                                const priceU = parseFloat(e.target.value) || 0;
+                                                setEditingScaffolding({
+                                                    ...editingScaffolding,
+                                                    priceU,
+                                                    totalPrice: ((editingScaffolding.QT || 0) * priceU) + (editingScaffolding.additionalCost || 0)
+                                                });
+                                            }}
+                                            className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
+                                        />
                                     </div>
                                     <div className="space-y-2">
-                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">TOTAL PRICE</label>
-                                        <input type="number" value={editingScaffolding.totalPrice} onChange={e => setEditingScaffolding({ ...editingScaffolding, totalPrice: parseFloat(e.target.value) || 0 })} className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-emerald-400 text-sm font-black" />
+                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Additional Cost</label>
+                                        <input
+                                            type="number"
+                                            value={editingScaffolding.additionalCost || 0}
+                                            onChange={e => {
+                                                const additionalCost = parseFloat(e.target.value) || 0;
+                                                setEditingScaffolding({
+                                                    ...editingScaffolding,
+                                                    additionalCost,
+                                                    totalPrice: ((editingScaffolding.QT || 0) * (editingScaffolding.priceU || 0)) + additionalCost
+                                                });
+                                            }}
+                                            className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
+                                        />
+                                    </div>
+                                    <div className="space-y-2">
+                                        <label className="text-[10px] font-black text-emerald-400 uppercase tracking-widest ml-1">TOTAL PRICE (AUTO)</label>
+                                        <div className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-emerald-400 text-sm font-black tabular-nums">
+                                            {new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2 }).format(editingScaffolding.totalPrice || 0)} MAD
+                                        </div>
                                     </div>
                                     <div className="space-y-2">
                                         <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Readiness</label>
@@ -1758,90 +1775,84 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                         <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Company</label>
                                         <input
                                             type="text"
-                                            list="edit-handling-companies"
+                                            list="all-companies"
                                             value={editingHandling.company}
-                                            onChange={e => {
-                                                const company = e.target.value;
-                                                const match = costHubEntries.find(c => c.company.toUpperCase() === company.toUpperCase() && String(c.posteNumber) === String(editingHandling.posteNumber));
-                                                setEditingHandling({ ...editingHandling, company, posteDescription: match ? match.posteDescription : editingHandling.posteDescription });
-                                            }}
+                                            onChange={e => setEditingHandling({ ...editingHandling, company: e.target.value })}
                                             className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm focus:ring-2 focus:ring-purple-500/20"
                                             placeholder="Sélectionner ou saisir..."
                                         />
-                                        <datalist id="edit-handling-companies">
-                                            {[...new Set(costHubEntries.map(c => c.company))].sort().map(co => (
-                                                <option key={co} value={co} />
-                                            ))}
-                                        </datalist>
                                     </div>
                                     <div className="space-y-2">
-                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Handling Type</label>
-                                        <input type="text" value={editingHandling.handlingType} onChange={e => setEditingHandling({ ...editingHandling, handlingType: e.target.value })} className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" />
+                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Handling Type (Engin)</label>
+                                        <input type="text" list="handling-types" value={editingHandling.handlingType} onChange={e => setEditingHandling({ ...editingHandling, handlingType: e.target.value })} placeholder="Ex: Grue 50T, Nacelle, Chariot..." className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" />
                                     </div>
                                     <div className="space-y-2">
-                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Poste Number</label>
+                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Unité</label>
                                         <input
                                             type="text"
-                                            value={editingHandling.posteNumber}
-                                            onChange={e => {
-                                                const posteNumber = e.target.value;
-                                                if (!posteNumber) {
-                                                    setEditingHandling({ ...editingHandling, posteNumber: '', posteDescription: '' });
-                                                } else {
-                                                    const match = costHubEntries.find(c => c.company.toUpperCase() === (editingHandling.company || '').toUpperCase() && String(c.posteNumber) === posteNumber);
-                                                    setEditingHandling({ ...editingHandling, posteNumber, posteDescription: match ? match.posteDescription : editingHandling.posteDescription });
-                                                }
-                                            }}
-                                            className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm focus:ring-2 focus:ring-purple-500/20"
-                                            placeholder="Ex: 12345..."
+                                            list="pdr-unites"
+                                            value={editingHandling.unite || ''}
+                                            onChange={e => setEditingHandling({ ...editingHandling, unite: e.target.value })}
+                                            className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
+                                            placeholder="Ex: H, Jour, Levage..."
                                         />
                                     </div>
-                                    <div className="md:col-span-2 space-y-2">
-                                        <label className="text-[10px] font-black text-purple-400 uppercase tracking-widest ml-1 flex items-center gap-2">
-                                            <span>Poste Description</span>
-                                            <span className="text-[8px] bg-purple-500/10 text-purple-400 border border-purple-500/20 px-2 py-0.5 rounded-full font-black">AUTO</span>
-                                        </label>
-                                        <div className="w-full bg-slate-900/30 border border-purple-500/10 rounded-2xl px-5 py-4 text-purple-300 text-sm font-bold min-h-[56px] leading-relaxed">
-                                            {editingHandling.posteDescription || <span className="text-slate-600 italic font-normal">Entrez Company + Poste Number pour auto-remplir...</span>}
-                                        </div>
-                                    </div>
                                     <div className="space-y-2">
-                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Hours</label>
+                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Quantité (QT)</label>
                                         <input
                                             type="number"
-                                            value={editingHandling.hours}
+                                            value={editingHandling.QT ?? editingHandling.hours ?? 0}
                                             onChange={e => {
-                                                const hours = parseFloat(e.target.value) || 0;
-                                                const match = costHubEntries.find(c => c.company.toUpperCase() === (editingHandling.company || '').toUpperCase() && String(c.posteNumber) === String(editingHandling.posteNumber));
+                                                const qt = parseFloat(e.target.value) || 0;
                                                 setEditingHandling({
                                                     ...editingHandling,
-                                                    hours,
-                                                    totalPrice: (match ? hours * (match.priceU || 0) : (editingHandling.totalPrice || 0) - (editingHandling.additionalCost || 0)) + (editingHandling.additionalCost || 0)
+                                                    QT: qt,
+                                                    hours: qt,
+                                                    totalPrice: (qt * (editingHandling.priceU || 0)) + (editingHandling.additionalCost || 0)
                                                 });
                                             }}
                                             className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm focus:outline-none focus:ring-2 focus:ring-purple-500/20"
                                         />
                                     </div>
                                     <div className="space-y-2">
-                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Additional Cost</label>
+                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Prix Unitaire (Prix U)</label>
                                         <input
                                             type="number"
-                                            value={editingHandling.additionalCost}
+                                            value={editingHandling.priceU || 0}
                                             onChange={e => {
-                                                const additionalCost = parseFloat(e.target.value) || 0;
-                                                const match = costHubEntries.find(c => c.company.toUpperCase() === (editingHandling.company || '').toUpperCase() && String(c.posteNumber) === String(editingHandling.posteNumber));
+                                                const priceU = parseFloat(e.target.value) || 0;
+                                                const qt = editingHandling.QT ?? editingHandling.hours ?? 0;
                                                 setEditingHandling({
                                                     ...editingHandling,
-                                                    additionalCost,
-                                                    totalPrice: (match ? (editingHandling.hours || 0) * (match.priceU || 0) : (editingHandling.totalPrice || 0) - (editingHandling.additionalCost || 0)) + additionalCost
+                                                    priceU,
+                                                    totalPrice: (qt * priceU) + (editingHandling.additionalCost || 0)
                                                 });
                                             }}
                                             className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
                                         />
                                     </div>
                                     <div className="space-y-2">
-                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">TOTAL PRICE</label>
-                                        <input type="number" value={editingHandling.totalPrice} onChange={e => setEditingHandling({ ...editingHandling, totalPrice: parseFloat(e.target.value) || 0 })} className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-emerald-400 text-sm font-black" />
+                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Additional Cost</label>
+                                        <input
+                                            type="number"
+                                            value={editingHandling.additionalCost || 0}
+                                            onChange={e => {
+                                                const additionalCost = parseFloat(e.target.value) || 0;
+                                                const qt = editingHandling.QT ?? editingHandling.hours ?? 0;
+                                                setEditingHandling({
+                                                    ...editingHandling,
+                                                    additionalCost,
+                                                    totalPrice: (qt * (editingHandling.priceU || 0)) + additionalCost
+                                                });
+                                            }}
+                                            className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
+                                        />
+                                    </div>
+                                    <div className="space-y-2">
+                                        <label className="text-[10px] font-black text-emerald-400 uppercase tracking-widest ml-1">TOTAL PRICE (AUTO)</label>
+                                        <div className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-emerald-400 text-sm font-black tabular-nums">
+                                            {new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2 }).format(editingHandling.totalPrice || 0)} MAD
+                                        </div>
                                     </div>
                                     <div className="space-y-2">
                                         <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Readiness</label>
@@ -1882,7 +1893,7 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                     </div>
                                     <div className="space-y-2">
                                         <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Permit Name / Type</label>
-                                        <input type="text" value={editingPermit.permitName} onChange={e => setEditingPermit({ ...editingPermit, permitName: e.target.value })} className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" />
+                                        <input type="text" list="permit-names" value={editingPermit.permitName} onChange={e => setEditingPermit({ ...editingPermit, permitName: e.target.value })} placeholder="Ex: Permis Feu, LOTO, Radiographie..." className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" />
                                     </div>
                                     <div className="space-y-2">
                                         <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Status Readiness</label>
@@ -1894,8 +1905,8 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                 </div>
                             </div>
                             <div className="p-6 md:p-8 border-t border-white/5 bg-slate-900/30 flex justify-end gap-4 flex-shrink-0">
-                                <button onClick={() => setEditingPermit(null)} className="px-6 py-3 text-[10px] font-black text-slate-500 uppercase transition-colors hover:text-white">Annuler</button>
-                                <button onClick={() => handleUpdatePermit(permitRecords.find(pr => pr.OT === editingPermit.OT && pr.permitName === editingPermit.permitName) || editingPermit, editingPermit)} className="px-8 py-4 bg-sky-600 hover:bg-sky-500 text-white font-black rounded-2xl uppercase tracking-widest text-xs active:scale-95 transition-all shadow-xl shadow-sky-900/40">Sauvegarder</button>
+                                <button onClick={() => { setEditingPermit(null); setEditingPermitOriginal(null); }} className="px-6 py-3 text-[10px] font-black text-slate-500 uppercase transition-colors hover:text-white">Annuler</button>
+                                <button onClick={() => { handleUpdatePermit(editingPermitOriginal || editingPermit, { ...editingPermit, permitName: editingPermit.permitName.trim() }); setEditingPermitOriginal(null); }} className="px-8 py-4 bg-sky-600 hover:bg-sky-500 text-white font-black rounded-2xl uppercase tracking-widest text-xs active:scale-95 transition-all shadow-xl shadow-sky-900/40">Sauvegarder</button>
                             </div>
                         </div>
                     </div>
@@ -2012,11 +2023,14 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                 </div>
                                 <div className="space-y-2">
                                     <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Logistics Status</label>
-                                    <select value={newPDR.status} onChange={e => setNewPDR({ ...newPDR, status: e.target.value as any })} className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-[10px] font-black uppercase text-amber-500 tracking-widest appearance-none">
-                                        <option value="Inventory Assets">Inventory Assets</option>
-                                        <option value="Active Tenders">Active Tenders</option>
-                                        <option value="Awaiting Process">Awaiting Process</option>
-                                    </select>
+                                    <input
+                                        type="text"
+                                        list="pdr-statuses"
+                                        value={newPDR.status || ''}
+                                        onChange={e => setNewPDR({ ...newPDR, status: e.target.value })}
+                                        placeholder="Ex: En Stock, Appel d'offres..."
+                                        className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-[10px] font-black uppercase text-amber-500 tracking-widest"
+                                    />
                                 </div>
                             </div>
                             <div className="mt-6 space-y-2">
@@ -2090,48 +2104,22 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                     <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Company</label>
                                     <input
                                         type="text"
-                                        list="add-scaffolding-companies"
+                                        list="all-companies"
                                         value={newScaffolding.company}
-                                        onChange={e => {
-                                            const company = e.target.value;
-                                            const match = costHubEntries.find(c => c.company.toUpperCase() === company.toUpperCase() && String(c.posteNumber) === String(newScaffolding.posteNumber));
-                                            setNewScaffolding({
-                                                ...newScaffolding,
-                                                company,
-                                                posteDescription: match ? match.posteDescription : newScaffolding.posteDescription,
-                                                totalPrice: match ? (newScaffolding.QT || 0) * (match.priceU || 0) : newScaffolding.totalPrice
-                                            });
-                                        }}
+                                        onChange={e => setNewScaffolding({ ...newScaffolding, company: e.target.value })}
                                         className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm focus:ring-2 focus:ring-indigo-500/20"
                                         placeholder="Sélectionner ou saisir..."
                                     />
-                                    <datalist id="add-scaffolding-companies">
-                                        {[...new Set(costHubEntries.map(c => c.company))].sort().map(co => (
-                                            <option key={co} value={co} />
-                                        ))}
-                                    </datalist>
                                 </div>
                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Poste Number</label>
+                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Unité</label>
                                     <input
                                         type="text"
-                                        value={newScaffolding.posteNumber}
-                                        onChange={e => {
-                                            const posteNumber = e.target.value;
-                                            if (!posteNumber) {
-                                                setNewScaffolding({ ...newScaffolding, posteNumber: '', posteDescription: '', totalPrice: 0 });
-                                            } else {
-                                                const match = costHubEntries.find(c => c.company.toUpperCase() === (newScaffolding.company || '').toUpperCase() && String(c.posteNumber) === posteNumber);
-                                                setNewScaffolding({
-                                                    ...newScaffolding,
-                                                    posteNumber,
-                                                    posteDescription: match ? match.posteDescription : newScaffolding.posteDescription,
-                                                    totalPrice: match ? (newScaffolding.QT || 0) * (match.priceU || 0) : newScaffolding.totalPrice
-                                                });
-                                            }
-                                        }}
-                                        className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm focus:ring-2 focus:ring-indigo-500/20"
-                                        placeholder="Ex: 12345..."
+                                        list="pdr-unites"
+                                        value={newScaffolding.unite || ''}
+                                        onChange={e => setNewScaffolding({ ...newScaffolding, unite: e.target.value })}
+                                        className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
+                                        placeholder="Ex: m³, m², Forfait..."
                                     />
                                 </div>
                                 <div className="space-y-2">
@@ -2141,15 +2129,38 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                         value={newScaffolding.QT}
                                         onChange={e => {
                                             const QT = parseFloat(e.target.value) || 0;
-                                            const match = costHubEntries.find(c => c.company.toUpperCase() === (newScaffolding.company || '').toUpperCase() && String(c.posteNumber) === String(newScaffolding.posteNumber));
-                                            setNewScaffolding({ ...newScaffolding, QT, totalPrice: match ? QT * (match.priceU || 0) : 0 });
+                                            setNewScaffolding({ ...newScaffolding, QT, totalPrice: (QT * (newScaffolding.priceU || 0)) + (newScaffolding.additionalCost || 0) });
                                         }}
                                         className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
                                     />
                                 </div>
                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Price</label>
-                                    <div className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-indigo-400 font-black text-sm tabular-nums">
+                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Prix Unitaire (Prix U)</label>
+                                    <input
+                                        type="number"
+                                        value={newScaffolding.priceU || 0}
+                                        onChange={e => {
+                                            const priceU = parseFloat(e.target.value) || 0;
+                                            setNewScaffolding({ ...newScaffolding, priceU, totalPrice: ((newScaffolding.QT || 0) * priceU) + (newScaffolding.additionalCost || 0) });
+                                        }}
+                                        className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Additional Cost</label>
+                                    <input
+                                        type="number"
+                                        value={newScaffolding.additionalCost || 0}
+                                        onChange={e => {
+                                            const additionalCost = parseFloat(e.target.value) || 0;
+                                            setNewScaffolding({ ...newScaffolding, additionalCost, totalPrice: ((newScaffolding.QT || 0) * (newScaffolding.priceU || 0)) + additionalCost });
+                                        }}
+                                        className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <label className="text-[10px] font-black text-emerald-400 uppercase tracking-widest ml-1">Total Price (Auto)</label>
+                                    <div className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-emerald-400 font-black text-sm tabular-nums">
                                         {new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2 }).format(newScaffolding.totalPrice || 0)} MAD
                                     </div>
                                 </div>
@@ -2160,7 +2171,7 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                         <option value="1">PRÊT (R)</option>
                                     </select>
                                 </div>
-                                <div className="md:col-span-1 space-y-2">
+                                <div className="md:col-span-2 space-y-2">
                                     <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Commentaire</label>
                                     <input
                                         type="text"
@@ -2169,15 +2180,6 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                         className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm italic"
                                         placeholder="Observations..."
                                     />
-                                </div>
-                                <div className="md:col-span-2 space-y-2">
-                                    <label className="text-[10px] font-black text-blue-400 uppercase tracking-widest ml-1 flex items-center gap-2">
-                                        <span>Poste Description</span>
-                                        <span className="text-[8px] bg-blue-500/10 text-blue-400 border border-blue-500/20 px-2 py-0.5 rounded-full font-black">AUTO</span>
-                                    </label>
-                                    <div className="w-full bg-slate-900/30 border border-blue-500/10 rounded-2xl px-5 py-4 text-blue-400 text-sm font-bold min-h-[56px] leading-relaxed">
-                                        {newScaffolding.posteDescription || <span className="text-slate-600 italic font-normal">Entrez Company + Poste Number pour auto-remplir...</span>}
-                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -2207,66 +2209,57 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                     <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Company</label>
                                     <input
                                         type="text"
-                                        list="add-handling-companies"
+                                        list="all-companies"
                                         value={newHandling.company}
-                                        onChange={e => {
-                                            const company = e.target.value;
-                                            const match = costHubEntries.find(c => c.company.toUpperCase() === company.toUpperCase() && String(c.posteNumber) === String(newHandling.posteNumber));
-                                            setNewHandling({ 
-                                                ...newHandling, 
-                                                company, 
-                                                posteDescription: match ? match.posteDescription : newHandling.posteDescription,
-                                                totalPrice: (match ? (newHandling.hours || 0) * (match.priceU || 0) : 0) + (newHandling.additionalCost || 0)
-                                            });
-                                        }}
+                                        onChange={e => setNewHandling({ ...newHandling, company: e.target.value })}
                                         className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm focus:ring-2 focus:ring-purple-500/20"
                                         placeholder="Sélectionner ou saisir..."
                                     />
-                                    <datalist id="add-handling-companies">
-                                        {[...new Set(costHubEntries.map(c => c.company))].sort().map(co => (
-                                            <option key={co} value={co} />
-                                        ))}
-                                    </datalist>
                                 </div>
                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Handling Type</label>
-                                    <input type="text" value={newHandling.handlingType} onChange={e => setNewHandling({ ...newHandling, handlingType: e.target.value })} className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" />
+                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Handling Type (Engin)</label>
+                                    <input type="text" list="handling-types" value={newHandling.handlingType} onChange={e => setNewHandling({ ...newHandling, handlingType: e.target.value })} placeholder="Ex: Grue 50T, Nacelle, Chariot..." className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" />
                                 </div>
                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Poste Number</label>
+                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Unité</label>
                                     <input
                                         type="text"
-                                        value={newHandling.posteNumber}
-                                        onChange={e => {
-                                            const posteNumber = e.target.value;
-                                            if (!posteNumber) {
-                                                setNewHandling({ ...newHandling, posteNumber: '', posteDescription: '', totalPrice: newHandling.additionalCost || 0 });
-                                            } else {
-                                                const match = costHubEntries.find(c => c.company.toUpperCase() === (newHandling.company || '').toUpperCase() && String(c.posteNumber) === posteNumber);
-                                                setNewHandling({ 
-                                                    ...newHandling, 
-                                                    posteNumber, 
-                                                    posteDescription: match ? match.posteDescription : newHandling.posteDescription,
-                                                    totalPrice: (match ? (newHandling.hours || 0) * (match.priceU || 0) : 0) + (newHandling.additionalCost || 0)
-                                                });
-                                            }
-                                        }}
-                                        className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm focus:ring-2 focus:ring-purple-500/20"
-                                        placeholder="Ex: 12345..."
+                                        list="pdr-unites"
+                                        value={newHandling.unite || ''}
+                                        onChange={e => setNewHandling({ ...newHandling, unite: e.target.value })}
+                                        className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
+                                        placeholder="Ex: H, Jour, Levage..."
                                     />
                                 </div>
                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Hours</label>
+                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Quantité (QT)</label>
                                     <input
                                         type="number"
-                                        value={newHandling.hours}
+                                        value={newHandling.QT ?? newHandling.hours ?? 0}
                                         onChange={e => {
-                                            const hours = parseFloat(e.target.value) || 0;
-                                            const match = costHubEntries.find(c => c.company.toUpperCase() === (newHandling.company || '').toUpperCase() && String(c.posteNumber) === String(newHandling.posteNumber));
+                                            const qt = parseFloat(e.target.value) || 0;
                                             setNewHandling({
                                                 ...newHandling,
-                                                hours,
-                                                totalPrice: (match ? hours * (match.priceU || 0) : 0) + (newHandling.additionalCost || 0)
+                                                QT: qt,
+                                                hours: qt,
+                                                totalPrice: (qt * (newHandling.priceU || 0)) + (newHandling.additionalCost || 0)
+                                            });
+                                        }}
+                                        className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Prix Unitaire (Prix U)</label>
+                                    <input
+                                        type="number"
+                                        value={newHandling.priceU || 0}
+                                        onChange={e => {
+                                            const priceU = parseFloat(e.target.value) || 0;
+                                            const qt = newHandling.QT ?? newHandling.hours ?? 0;
+                                            setNewHandling({
+                                                ...newHandling,
+                                                priceU,
+                                                totalPrice: (qt * priceU) + (newHandling.additionalCost || 0)
                                             });
                                         }}
                                         className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
@@ -2276,14 +2269,14 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                     <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Additional Cost</label>
                                     <input
                                         type="number"
-                                        value={newHandling.additionalCost}
+                                        value={newHandling.additionalCost || 0}
                                         onChange={e => {
                                             const additionalCost = parseFloat(e.target.value) || 0;
-                                            const match = costHubEntries.find(c => c.company.toUpperCase() === (newHandling.company || '').toUpperCase() && String(c.posteNumber) === String(newHandling.posteNumber));
+                                            const qt = newHandling.QT ?? newHandling.hours ?? 0;
                                             setNewHandling({
                                                 ...newHandling,
                                                 additionalCost,
-                                                totalPrice: (match ? (newHandling.hours || 0) * (match.priceU || 0) : 0) + additionalCost
+                                                totalPrice: (qt * (newHandling.priceU || 0)) + additionalCost
                                             });
                                         }}
                                         className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm"
@@ -2302,7 +2295,7 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                         <option value="1">PRÊT (R)</option>
                                     </select>
                                 </div>
-                                <div className="md:col-span-1 space-y-2">
+                                <div className="md:col-span-2 space-y-2">
                                     <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Commentaire</label>
                                     <input
                                         type="text"
@@ -2311,15 +2304,6 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                         className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm italic"
                                         placeholder="Observations..."
                                     />
-                                </div>
-                                <div className="md:col-span-2 space-y-2">
-                                    <label className="text-[10px] font-black text-purple-400 uppercase tracking-widest ml-1 flex items-center gap-2">
-                                        <span>Poste Description</span>
-                                        <span className="text-[8px] bg-purple-500/10 text-purple-400 border border-purple-500/20 px-2 py-0.5 rounded-full font-black">AUTO</span>
-                                    </label>
-                                    <div className="w-full bg-slate-900/30 border border-purple-500/10 rounded-2xl px-5 py-4 text-purple-300 text-sm font-bold min-h-[56px] leading-relaxed">
-                                        {newHandling.posteDescription || <span className="text-slate-600 italic font-normal">Entrez Company + Poste Number pour auto-remplir...</span>}
-                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -2347,7 +2331,7 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                 </div>
                                 <div className="space-y-2">
                                     <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Permit Name</label>
-                                    <input type="text" value={newPermit.permitName} onChange={e => setNewPermit({ ...newPermit, permitName: e.target.value })} className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" />
+                                    <input type="text" list="permit-names" value={newPermit.permitName} onChange={e => setNewPermit({ ...newPermit, permitName: e.target.value })} placeholder="Ex: Permis Feu, LOTO, Radiographie..." className="w-full bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-4 text-white text-sm" />
                                 </div>
                                 <div className="space-y-2">
                                     <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Readiness</label>
@@ -2407,6 +2391,18 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
             </datalist>
             <datalist id="pdr-unites">
                 {pdrUnites.map(unite => <option key={unite} value={unite} />)}
+            </datalist>
+            <datalist id="pdr-statuses">
+                {pdrStatuses.map(status => <option key={status} value={status} />)}
+            </datalist>
+            <datalist id="permit-names">
+                {permitNames.map(name => <option key={name} value={name} />)}
+            </datalist>
+            <datalist id="handling-types">
+                {handlingTypes.map(ht => <option key={ht} value={ht} />)}
+            </datalist>
+            <datalist id="all-companies">
+                {allCompanies.map(co => <option key={co} value={co} />)}
             </datalist>
         </div>
     );

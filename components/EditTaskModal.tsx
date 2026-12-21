@@ -144,8 +144,7 @@ export const EditTaskModal: React.FC<EditTaskModalProps> = ({ isOpen, onClose, o
         let processedValue: string | number = value;
 
         const numericSelects = [
-            'DUREE', 'EFFECTIF', 'Heures-Homme', 'QT', 'Additional Cost', 'COMMENTAIRE HSE',
-            'MO Required', 'MO Readiness', 'ADRPT Required', 'ADRPT Readiness'
+            'DUREE', 'EFFECTIF', 'Heures-Homme', 'QT', 'Prix U', 'Additional Cost', 'Latitude', 'Longitude', 'COMMENTAIRE HSE'
         ];
 
         if (type === 'number' || numericSelects.includes(name)) {
@@ -334,100 +333,58 @@ export const EditTaskModal: React.FC<EditTaskModalProps> = ({ isOpen, onClose, o
                         </div>
                     </div>
 
-                    {/* SECTION: BUDGET & COST CONTROL */}
+                    {/* SECTION: BUDGET & COST CONTROL + LOCATION (DIRECT PRICING) */}
                     <div className="bg-slate-950/60 p-8 rounded-[2.5rem] border border-white/5 relative group">
-                        <div className="flex items-center gap-4 mb-8">
-                            <Activity className="w-5 h-5 text-emerald-400" />
-                            <div>
-                                <h3 className="text-sm font-black text-white uppercase tracking-[0.2em]">Contrôle des Coûts</h3>
-                                <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest leading-none mt-1">Poste Budgétaire & Tarification company</p>
+                        <div className="flex items-center justify-between gap-4 mb-8">
+                            <div className="flex items-center gap-4">
+                                <Activity className="w-5 h-5 text-emerald-400" />
+                                <div>
+                                    <h3 className="text-sm font-black text-white uppercase tracking-[0.2em]">Tarification Directe & Localisation</h3>
+                                    <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest leading-none mt-1">(Quantité × Prix U) + Additional Cost · Coordonnées GPS</p>
+                                </div>
+                            </div>
+                            <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-2xl px-4 py-2 text-right">
+                                <span className="text-[8px] font-black text-emerald-400 uppercase tracking-widest block">Coût Tâche (Auto)</span>
+                                <span className="text-sm font-black text-emerald-300 tabular-nums">
+                                    {new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2 }).format(((Number(formData['QT']) || 0) * (Number(formData['Prix U']) || 0)) + (Number(formData['Additional Cost']) || 0))} MAD
+                                </span>
                             </div>
                         </div>
 
                         <div className="space-y-6">
-                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
                                 <CreatableSearchableSelect label="Entreprise (COMPANY)" name="COMPANY" value={formData['COMPANY'] || ''} onChange={handleSelectChange} options={companies} />
                                 <div className="group">
-                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Poste Number</label>
-                                    <input type="text" name="POSTE NUMBER" value={formData['POSTE NUMBER']} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white font-mono" placeholder="Ex: 12345..." />
+                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Unité</label>
+                                    <input type="text" name="Unite" value={formData['Unite'] || ''} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white text-sm" placeholder="Ex: H, Forfait, U..." />
                                 </div>
                                 <div className="group">
-                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Quantité (QT)</label>
-                                    <input type="number" name="QT" value={formData['QT']} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white font-mono" />
+                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Quantité</label>
+                                    <input type="number" name="QT" value={formData['QT'] ?? 0} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white font-mono" />
                                 </div>
                                 <div className="group">
-                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Additional Cost (€)</label>
-                                    <input type="number" name="Additional Cost" value={formData['Additional Cost']} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white font-mono" />
+                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Prix U</label>
+                                    <input type="number" name="Prix U" value={formData['Prix U'] ?? 0} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white font-mono" />
+                                </div>
+                                <div className="group">
+                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Additional Cost</label>
+                                    <input type="number" name="Additional Cost" value={formData['Additional Cost'] ?? 0} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white font-mono" />
                                 </div>
                             </div>
 
-                            <div className="group pt-2">
-                                <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Poste Description (Auto)</label>
-                                <div className="bg-slate-900 border border-white/10 rounded-2xl px-5 py-4 text-blue-400 font-bold text-xs min-h-[56px] flex items-start shadow-inner leading-relaxed">
-                                    {formData['POSTE DESCRIPTION'] || 'Poste non configuré'}
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-white/5">
+                                <div className="group">
+                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Latitude (GPS)</label>
+                                    <input type="number" step="any" name="Latitude" value={formData['Latitude'] ?? ''} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white font-mono" placeholder="Ex: 33.12345" />
+                                </div>
+                                <div className="group">
+                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Longitude (GPS)</label>
+                                    <input type="number" step="any" name="Longitude" value={formData['Longitude'] ?? ''} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white font-mono" placeholder="Ex: -8.12345" />
                                 </div>
                             </div>
                         </div>
                     </div>
 
-                    {/* SECTION: PERMIS & HSE (Simplified) */}
-                    <div className="bg-white/5 p-8 rounded-[2.5rem] border border-white/5 shadow-2xl relative group">
-                        <div className="flex items-center gap-4 mb-8">
-                            <ShieldCheck className="w-5 h-5 text-emerald-400 transition-transform group-hover:scale-110" />
-                            <div>
-                                <h3 className="text-sm font-black text-white uppercase tracking-wider">Permis & HSE</h3>
-                                <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest mt-1 leading-none">Conformité et Procédures</p>
-                            </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                            <div className="bg-slate-950/40 p-6 rounded-[2rem] border border-white/5 transition-all hover:border-blue-500/20">
-                                <div className="flex items-center justify-between mb-4">
-                                    <label className="text-[10px] font-black text-blue-400 uppercase tracking-widest leading-none">Mode Opératoire (MO)</label>
-                                    <div className={`w-2 h-2 rounded-full ${formData['MO Required'] === 1 ? 'bg-blue-400 animate-pulse' : 'bg-slate-700'}`}></div>
-                                </div>
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div>
-                                        <label className="block text-[8px] text-slate-500 uppercase font-black mb-1.5 ml-1">Requirement</label>
-                                        <select name="MO Required" value={formData['MO Required']} onChange={handleChange} className="w-full bg-slate-900 border border-white/5 rounded-xl px-3 py-2 text-[10px] font-black text-white cursor-pointer hover:bg-slate-800 transition-colors">
-                                            <option value="0">NON REQUIS</option>
-                                            <option value="1">REQUIS</option>
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label className="block text-[8px] text-slate-500 uppercase font-black mb-1.5 ml-1">Readiness</label>
-                                        <select name="MO Readiness" value={formData['MO Readiness']} onChange={handleChange} disabled={formData['MO Required'] === 0} className={`w-full bg-slate-900 border border-white/5 rounded-xl px-3 py-2 text-[10px] font-black cursor-pointer hover:bg-slate-800 transition-colors ${formData['MO Readiness'] === 1 ? 'text-emerald-400' : 'text-amber-500'} disabled:opacity-30 disabled:grayscale`}>
-                                            <option value="0">EN ATTENTE</option>
-                                            <option value="1">VALIDÉ (PRÊT)</option>
-                                        </select>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div className="bg-slate-950/40 p-6 rounded-[2rem] border border-white/5 transition-all hover:border-emerald-500/20">
-                                <div className="flex items-center justify-between mb-4">
-                                    <label className="text-[10px] font-black text-emerald-400 uppercase tracking-widest leading-none">ADRPT</label>
-                                    <div className={`w-2 h-2 rounded-full ${formData['ADRPT Required'] === 1 ? 'bg-emerald-400 animate-pulse' : 'bg-slate-700'}`}></div>
-                                </div>
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div>
-                                        <label className="block text-[8px] text-slate-500 uppercase font-black mb-1.5 ml-1">Requirement</label>
-                                        <select name="ADRPT Required" value={formData['ADRPT Required']} onChange={handleChange} className="w-full bg-slate-900 border border-white/5 rounded-xl px-3 py-2 text-[10px] font-black text-white cursor-pointer hover:bg-slate-800 transition-colors">
-                                            <option value="0">NON REQUIS</option>
-                                            <option value="1">REQUIS</option>
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label className="block text-[8px] text-slate-500 uppercase font-black mb-1.5 ml-1">Readiness</label>
-                                        <select name="ADRPT Readiness" value={formData['ADRPT Readiness']} onChange={handleChange} disabled={formData['ADRPT Required'] === 0} className={`w-full bg-slate-900 border border-white/5 rounded-xl px-3 py-2 text-[10px] font-black cursor-pointer hover:bg-slate-800 transition-colors ${formData['ADRPT Readiness'] === 1 ? 'text-emerald-400' : 'text-amber-500'} disabled:opacity-30 disabled:grayscale`}>
-                                            <option value="0">EN ATTENTE</option>
-                                            <option value="1">VALIDÉ (PRÊT)</option>
-                                        </select>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
                 </form>
 
                 <footer className="p-8 pt-4 flex justify-end gap-4 bg-slate-900/80 border-t border-white/5 backdrop-blur-md shrink-0">

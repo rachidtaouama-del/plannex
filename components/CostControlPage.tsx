@@ -1,8 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
     Filter, Zap, Users, Layers, Settings, TrendingUp, Clock,
     ChevronRight, Briefcase, Target, Package,
-    Truck, BookOpen, Search, Activity, RotateCcw, Eye, Tag, BarChart2, AlertTriangle
+    Truck, BookOpen, Search, Activity, RotateCcw, Eye, Tag, BarChart2, AlertTriangle, Plus, X, Sliders, Trash2, Check
 } from 'lucide-react';
 import {
     ResponsiveContainer,
@@ -12,6 +12,9 @@ import {
 } from 'recharts';
 import type { SchedulingTaskData, CompanyCost, EvaluationData, ScaffoldingRecord, HandlingRecord, PDRItem } from '../types';
 import { ExtraTaskAnalyticsModal } from './ExtraTaskAnalyticsModal';
+import { ReportExportMenu } from './ReportExportMenu';
+import { exportCostReportPDF } from '../services/executivePdfReportService';
+import { exportCostReportPPT } from '../services/executivePptReportService';
 
 interface CostControlPageProps { 
     tasks: SchedulingTaskData[]; 
@@ -21,7 +24,10 @@ interface CostControlPageProps {
     scaffoldingRecords?: ScaffoldingRecord[];
     handlingRecords?: HandlingRecord[];
     pdrItems?: PDRItem[];
-    onBack: () => void; 
+    onBack: () => void;
+    projectName?: string;
+    onExportGlobalPDF?: () => Promise<void>;
+    onExportGlobalPPT?: () => Promise<void>;
 }
 
 const PALETTE = ['#10b981', '#3b82f6', '#f59e0b', '#8b5cf6', '#ef4444', '#06b6d4', '#ec4899', '#6366f1', '#14b8a6', '#f97316'];
@@ -214,8 +220,63 @@ const getWeekNum = (d: Date) => {
     return Math.ceil((((d.getTime() - oneJan.getTime()) / 86400000) + oneJan.getDay() + 1) / 7);
 };
 
+// ─── Customizable Dashboard Types & Defaults ─────────────────────────────────
+type BuiltInKpiId =
+    | 'total' | 'data' | 'pdr' | 'scaffolding' | 'handling'
+    | 'cost_per_hh' | 'avg_per_ot' | 'additional_cost' | 'executed_vs_remaining'
+    | 'extra_tasks' | 'top_company' | 'top_zone' | 'critical_budget';
+
+type SectionId = 'scurve' | 'overview' | 'familyZone' | 'pdrScaff' | 'handlingDisc' | 'journal';
+
+interface CustomKpiDef {
+    id: string;
+    title: string;
+    source: 'total' | 'data' | 'pdr' | 'scaffolding' | 'handling';
+    filterField: 'none' | 'COMPANY' | 'ZONE' | 'FAMILLE' | 'DISCIPLINE' | 'Type de Maintenance' | 'HANDLING_TYPE';
+    filterValue: string;
+    agg: 'sum' | 'pct' | 'avg' | 'count';
+    color: string;
+}
+
+const DEFAULT_VISIBLE_KPIS: BuiltInKpiId[] = ['total', 'data', 'pdr', 'scaffolding', 'handling'];
+const DEFAULT_VISIBLE_SECTIONS: Record<SectionId, boolean> = {
+    scurve: true,
+    overview: true,
+    familyZone: true,
+    pdrScaff: true,
+    handlingDisc: true,
+    journal: true,
+};
+
+const BUILTIN_KPI_META: Array<{ id: BuiltInKpiId; label: string; desc: string; group: 'Essentiel' | 'Avancé' }> = [
+    { id: 'total', label: 'Budget Total', desc: 'Somme DATA + PDR + Échafaudage + Manutention', group: 'Essentiel' },
+    { id: 'data', label: 'Exécution (DATA)', desc: 'Coût direct des tâches (Qté × Prix U + Add. Cost)', group: 'Essentiel' },
+    { id: 'pdr', label: 'PDR (Pièces)', desc: 'Budget total des pièces de rechange', group: 'Essentiel' },
+    { id: 'scaffolding', label: 'Échafaudage', desc: 'Coût total échafaudage', group: 'Essentiel' },
+    { id: 'handling', label: 'Manutention', desc: 'Coût total manutention & levage', group: 'Essentiel' },
+    { id: 'cost_per_hh', label: 'Coût / Heure-Homme', desc: 'Ratio Budget Total ÷ Heures-Homme', group: 'Avancé' },
+    { id: 'avg_per_ot', label: 'Coût Moyen / OT', desc: 'Budget moyen par ordre de travail unique', group: 'Avancé' },
+    { id: 'additional_cost', label: 'Coûts Additionnels', desc: 'Somme des Additional Cost (DATA + Scaff + Hand)', group: 'Avancé' },
+    { id: 'executed_vs_remaining', label: 'Exécuté / Restant', desc: 'Budget engagé selon avancement réel', group: 'Avancé' },
+    { id: 'extra_tasks', label: 'Surcoût Extra Tasks', desc: 'Impact financier des travaux supplémentaires', group: 'Avancé' },
+    { id: 'top_company', label: 'Top Prestataire', desc: 'Société n°1 en budget sur la sélection', group: 'Avancé' },
+    { id: 'top_zone', label: 'Top Zone', desc: 'Zone la plus coûteuse du projet', group: 'Avancé' },
+    { id: 'critical_budget', label: 'Budget Critique', desc: 'Part du budget sur le chemin critique', group: 'Avancé' },
+];
+
+const SECTION_META: Array<{ id: SectionId; label: string; desc: string }> = [
+    { id: 'scurve', label: 'Courbe S Financière', desc: 'Planifié Cumulé vs Exécuté Cumulé' },
+    { id: 'overview', label: 'Répartition & Prestataires', desc: 'Donut 4 composantes + classement sociétés' },
+    { id: 'familyZone', label: 'Familles & Zones', desc: 'Budget par famille et concentration par zone' },
+    { id: 'pdrScaff', label: 'Détail PDR & Échafaudage', desc: 'Ventilation Famille / Discipline' },
+    { id: 'handlingDisc', label: 'Manutention (Engins) & Disciplines', desc: 'Coût par engin, famille et discipline' },
+    { id: 'journal', label: 'Journal des Transactions', desc: 'Tableau détaillé OT par OT' },
+];
+
+const COST_PREFS_KEY = 'plannex_cost_dashboard_v2';
+
 // ─── Main Component ───────────────────────────────────────────────────────────
-export default function CostControlPage({ tasks, costData, evaluationData, costHubEntries = [], scaffoldingRecords = [], handlingRecords = [], pdrItems = [], onBack }: CostControlPageProps) {
+export default function CostControlPage({ tasks, costData, evaluationData, costHubEntries = [], scaffoldingRecords = [], handlingRecords = [], pdrItems = [], onBack, projectName, onExportGlobalPDF, onExportGlobalPPT }: CostControlPageProps) {
     const [search, setSearch] = useState('');
     const [fZone, setFZone] = useState('all');
     const [fEquip, setFEquip] = useState('all');
@@ -226,10 +287,48 @@ export default function CostControlPage({ tasks, costData, evaluationData, costH
     const [dateEnd, setDateEnd] = useState('');
     const [showLegend, setShowLegend] = useState(true);
     const [famSearch, setFamSearch] = useState('');
-    const [dPivot, setDPivot] = useState<'mo' | 'pr'>('mo');
+    const [hdPivot, setHdPivot] = useState<'fam' | 'disc' | 'engin'>('engin');
     const [scRes, setScRes] = useState<'1H' | '6H' | '12H' | '1D' | '1W' | '1M' | '1Y'>('1W');
-    
     const [isExtraTaskModalOpen, setIsExtraTaskModalOpen] = useState(false);
+
+    // ── Customization state (persisted in localStorage) ──────────────────────
+    const [isCustomizeOpen, setIsCustomizeOpen] = useState(false);
+    const [customizeTab, setCustomizeTab] = useState<'kpis' | 'builder' | 'sections'>('kpis');
+    const [visibleKpis, setVisibleKpis] = useState<BuiltInKpiId[]>(() => {
+        try {
+            const raw = localStorage.getItem(COST_PREFS_KEY);
+            if (raw) { const p = JSON.parse(raw); if (Array.isArray(p.visibleKpis)) return p.visibleKpis; }
+        } catch {}
+        return DEFAULT_VISIBLE_KPIS;
+    });
+    const [customKpis, setCustomKpis] = useState<CustomKpiDef[]>(() => {
+        try {
+            const raw = localStorage.getItem(COST_PREFS_KEY);
+            if (raw) { const p = JSON.parse(raw); if (Array.isArray(p.customKpis)) return p.customKpis; }
+        } catch {}
+        return [];
+    });
+    const [visibleSections, setVisibleSections] = useState<Record<SectionId, boolean>>(() => {
+        try {
+            const raw = localStorage.getItem(COST_PREFS_KEY);
+            if (raw) { const p = JSON.parse(raw); if (p.visibleSections) return { ...DEFAULT_VISIBLE_SECTIONS, ...p.visibleSections }; }
+        } catch {}
+        return DEFAULT_VISIBLE_SECTIONS;
+    });
+    const [newCustomKpi, setNewCustomKpi] = useState<Omit<CustomKpiDef, 'id'>>({
+        title: '',
+        source: 'total',
+        filterField: 'COMPANY',
+        filterValue: '',
+        agg: 'sum',
+        color: '#10b981',
+    });
+
+    useEffect(() => {
+        try {
+            localStorage.setItem(COST_PREFS_KEY, JSON.stringify({ visibleKpis, customKpis, visibleSections }));
+        } catch {}
+    }, [visibleKpis, customKpis, visibleSections]);
 
     // Combine extra tasks from two sources:
     // 1. tasks with isExtraTask flag (added via scheduling page)
@@ -252,12 +351,6 @@ export default function CostControlPage({ tasks, costData, evaluationData, costH
                 }
                 if (pdrItems.length > 0) {
                     pdrCost += pdrItems.filter(r => String(r.OT || '').trim() === otStr).reduce((s, r) => s + (r.totalPrice || 0), 0);
-                }
-                if (costHubEntries.length > 0) {
-                    const matchingEntries = costHubEntries.filter(e => String(e.OT || '').trim() === otStr);
-                    pdrCost += matchingEntries.filter(e => e.costType === 'PDR').reduce((sum, e) => sum + (Number(e.priceU) || 0), 0);
-                    scaffCost += matchingEntries.filter(e => e.costType === 'SCAFFOLDING' || e.costType === 'ECHAFAUDAGE').reduce((sum, e) => sum + (Number(e.priceU) || 0), 0);
-                    handCost += matchingEntries.filter(e => e.costType === 'HANDLING' || e.costType === 'MANUTENTION').reduce((sum, e) => sum + (Number(e.priceU) || 0), 0);
                 }
             }
 
@@ -415,22 +508,86 @@ export default function CostControlPage({ tasks, costData, evaluationData, costH
         return ms && mz && me && mf && md && mm && mdate;
     }), [tasks, search, fZone, fEquip, fFamille, fDisc, fMaint, dateStart, dateEnd]);
 
+    // Pre-index global PDR / Scaffolding / Handling costs by OT (authoritative, zero double-counting)
+    const domainCostsByOT = useMemo(() => {
+        const pdrByOT = new Map<string, number>();
+        pdrItems.forEach(p => {
+            const ot = String(p.OT || '').trim();
+            const val = Number(p.totalPrice) || ((Number(p.qty) || 0) * (Number(p.priceU) || 0));
+            pdrByOT.set(ot, (pdrByOT.get(ot) || 0) + val);
+        });
+        const scaffByOT = new Map<string, number>();
+        scaffoldingRecords.forEach(sr => {
+            const ot = String(sr.OT || '').trim();
+            const val = Number(sr.totalPrice) || (((Number(sr.QT) || 0) * (Number(sr.priceU) || 0)) + (Number(sr.additionalCost) || 0));
+            scaffByOT.set(ot, (scaffByOT.get(ot) || 0) + val);
+        });
+        const handByOT = new Map<string, number>();
+        handlingRecords.forEach(hr => {
+            const ot = String(hr.OT || '').trim();
+            const val = Number(hr.totalPrice) || (((Number(hr.QT ?? hr.hours) || 0) * (Number(hr.priceU) || 0)) + (Number(hr.additionalCost) || 0));
+            handByOT.set(ot, (handByOT.get(ot) || 0) + val);
+        });
+        return { pdrByOT, scaffByOT, handByOT };
+    }, [pdrItems, scaffoldingRecords, handlingRecords]);
+
     const ca = useMemo(() => {
-        let mo = 0, pr = 0, pdr = 0, sc = 0, hd = 0, tot = 0;
+        let mo = 0, pr = 0, pdr = 0, sc = 0, hd = 0, tot = 0, totalHH = 0, additionalTotal = 0, criticalTotal = 0;
+        let unlinkedPdr = 0, unlinkedSc = 0, unlinkedHd = 0;
+        const uniqueOTs = new Set<string>();
+        const countedPdrOTs = new Set<string>();
+        const countedScaffOTs = new Set<string>();
+        const countedHandOTs = new Set<string>();
         const famB: Record<string, number> = {}, famPdr: Record<string, number> = {}, famSc: Record<string, number> = {}, famHd: Record<string, number> = {};
         const discp: Record<string, number> = {}, discMo: Record<string, number> = {}, discPr: Record<string, number> = {}, discSc: Record<string, number> = {}, discHd: Record<string, number> = {};
         const compPr: Record<string, number> = {}, compMo: Record<string, number> = {};
         const zoneB: Record<string, number> = {};
+        const hdByEngin: Record<string, number> = {};
 
+        const otSet = new Set(tf.map(t => String(t.OT || '').trim()).filter(Boolean));
         tf.forEach(t => {
-            const isHH = String(t['COST_TYPE']).toUpperCase() === 'HH';
-            const _mo = (t['MO_HH_COST'] as number) || 0;
-            const _pr = isHH ? 0 : ((t['PRESTATION_COST'] as number) || (t['TASK_COST'] as number) || 0);
-            const _pdr = (t['PDR COST'] as number) || 0;
-            const _sc = (t['SCAFFOLDING_COST'] as number) || 0;
-            const _hd = (t['HANDLING_COST'] as number) || 0;
-            const _tot = (t['TOTAL_COST'] as number) || (_mo + _pr + _pdr + _sc + _hd);
+            const otStr = String(t.OT || '').trim();
+            if (otStr) uniqueOTs.add(otStr);
+
+            const _mo = (t['TASK_COST'] as number) || (t['MO_HH_COST'] as number) || (t['PRESTATION_COST'] as number) || 0;
+            const _pr = 0;
+
+            // Count per-OT domain costs ONCE per OT (eliminates double/triple counting when an OT has multiple tasks)
+            let _pdr = 0;
+            if (otStr) {
+                if (!countedPdrOTs.has(otStr)) {
+                    countedPdrOTs.add(otStr);
+                    _pdr = pdrItems.length > 0 ? (domainCostsByOT.pdrByOT.get(otStr) || 0) : ((t['PDR COST'] as number) || 0);
+                }
+            } else {
+                _pdr = (t['PDR COST'] as number) || 0;
+            }
+
+            let _sc = 0;
+            if (otStr) {
+                if (!countedScaffOTs.has(otStr)) {
+                    countedScaffOTs.add(otStr);
+                    _sc = scaffoldingRecords.length > 0 ? (domainCostsByOT.scaffByOT.get(otStr) || 0) : ((t['SCAFFOLDING_COST'] as number) || 0);
+                }
+            } else {
+                _sc = (t['SCAFFOLDING_COST'] as number) || 0;
+            }
+
+            let _hd = 0;
+            if (otStr) {
+                if (!countedHandOTs.has(otStr)) {
+                    countedHandOTs.add(otStr);
+                    _hd = handlingRecords.length > 0 ? (domainCostsByOT.handByOT.get(otStr) || 0) : ((t['HANDLING_COST'] as number) || 0);
+                }
+            } else {
+                _hd = (t['HANDLING_COST'] as number) || 0;
+            }
+
+            const _tot = _mo + _pdr + _sc + _hd;
             mo += _mo; pr += _pr; pdr += _pdr; sc += _sc; hd += _hd; tot += _tot;
+            totalHH += Number(t['Heures-Homme']) || 0;
+            additionalTotal += Number(t['Additional Cost']) || 0;
+            if (t.isCritical) criticalTotal += _tot;
             const fam = t.FAMILLE || 'N/A';
             famB[fam] = (famB[fam] || 0) + _tot;
             famPdr[fam] = (famPdr[fam] || 0) + _pdr;
@@ -448,19 +605,65 @@ export default function CostControlPage({ tasks, costData, evaluationData, costH
             const z = t.ZONE || 'N/A';
             zoneB[z] = (zoneB[z] || 0) + _tot;
         });
-        return { mo, pr, pdr, sc, hd, tot, famB, famPdr, famSc, famHd, discp, discMo, discPr, discSc, discHd, compPr, compMo, zoneB };
-    }, [tf]);
+
+        // Option A: When no filters are active, include PDR / Scaffolding / Handling items whose OT is not in DATA
+        // so Excel = Page PDR = Page Coût (100% consistent)
+        const noFiltersActive = !hasFilters && !search.trim();
+        if (noFiltersActive) {
+            domainCostsByOT.pdrByOT.forEach((val, ot) => {
+                if (!countedPdrOTs.has(ot)) {
+                    unlinkedPdr += val;
+                }
+            });
+            domainCostsByOT.scaffByOT.forEach((val, ot) => {
+                if (!countedScaffOTs.has(ot)) {
+                    unlinkedSc += val;
+                }
+            });
+            domainCostsByOT.handByOT.forEach((val, ot) => {
+                if (!countedHandOTs.has(ot)) {
+                    unlinkedHd += val;
+                }
+            });
+            pdr += unlinkedPdr;
+            sc += unlinkedSc;
+            hd += unlinkedHd;
+            tot += unlinkedPdr + unlinkedSc + unlinkedHd;
+        }
+
+        // Include Scaffolding & Handling additional costs + Handling breakdown by custom Handling Type (Engin)
+        scaffoldingRecords.forEach(sr => {
+            if (noFiltersActive || otSet.has(String(sr.OT || '').trim())) {
+                additionalTotal += Number(sr.additionalCost) || 0;
+            }
+        });
+        handlingRecords.forEach(hr => {
+            const otStr = String(hr.OT || '').trim();
+            if (noFiltersActive || otSet.has(otStr)) {
+                additionalTotal += Number(hr.additionalCost) || 0;
+                const engin = (hr.handlingType || '').trim() || 'Autre Engin';
+                const val = Number(hr.totalPrice) || (((Number(hr.QT ?? hr.hours) || 0) * (Number(hr.priceU) || 0)) + (Number(hr.additionalCost) || 0));
+                hdByEngin[engin] = (hdByEngin[engin] || 0) + val;
+            }
+        });
+
+        return {
+            mo, pr, pdr, sc, hd, tot, totalHH, additionalTotal, criticalTotal,
+            unlinkedPdr, unlinkedSc, unlinkedHd,
+            uniqueOTCount: uniqueOTs.size || tf.length,
+            famB, famPdr, famSc, famHd, discp, discMo, discPr, discSc, discHd, compPr, compMo, zoneB, hdByEngin,
+        };
+    }, [tf, pdrItems, scaffoldingRecords, handlingRecords, domainCostsByOT, hasFilters, search]);
 
     // ── Derived sorted lists ───────────────────────────────────────────────────
     const toSorted = (r: Record<string, number>) =>
         Object.entries(r).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([name, value]) => ({ name, value }));
 
     const donutGlobal = [
-        { name: "Main d'Œuvre", value: ca.mo },
-        { name: "Prestation", value: ca.pr },
-        { name: 'PDR', value: ca.pdr },
+        { name: 'Exécution (DATA)', value: ca.mo },
         { name: 'Échafaudage', value: ca.sc },
         { name: 'Manutention', value: ca.hd },
+        { name: 'PDR', value: ca.pdr },
     ].filter(d => d.value > 0).map(d => ({ ...d, pct: (d.value / (ca.tot || 1)) * 100 }));
 
     const compMoSorted = toSorted(ca.compMo);
@@ -477,9 +680,51 @@ export default function CostControlPage({ tasks, costData, evaluationData, costH
     // Handling
     const famHdSorted = toSorted(ca.famHd);
     const discHdSorted = toSorted(ca.discHd);
-    // MO + Pr by discipline
+    const enginHdSorted = toSorted(ca.hdByEngin);
+    // Execution (DATA) by discipline
     const discMoSorted = toSorted(ca.discMo);
-    const discPrSorted = toSorted(ca.discPr);
+
+    // ── Custom KPI Evaluator (live reactive to page filters) ──────────────────
+    const evaluateCustomKpi = (kpi: CustomKpiDef) => {
+        if (kpi.filterField === 'HANDLING_TYPE') {
+            const target = kpi.filterValue.trim().toLowerCase();
+            const otSet = new Set(tf.map(t => String(t.OT || '').trim()).filter(Boolean));
+            const matching = handlingRecords.filter(hr => {
+                const inFilter = otSet.size === 0 || otSet.has(String(hr.OT || '').trim());
+                const matchType = !target || (hr.handlingType || '').trim().toLowerCase() === target;
+                return inFilter && matchType;
+            });
+            const sum = matching.reduce((s, hr) => s + (Number(hr.totalPrice) || (((Number(hr.QT ?? hr.hours) || 0) * (Number(hr.priceU) || 0)) + (Number(hr.additionalCost) || 0))), 0);
+            const count = new Set(matching.map(m => String(m.OT || '').trim()).filter(Boolean)).size || matching.length;
+            const pct = ca.tot > 0 ? (sum / ca.tot) * 100 : 0;
+            const avg = count > 0 ? sum / count : 0;
+            return { sum, pct, avg, count };
+        }
+        const matchingTasks = tf.filter(t => {
+            if (kpi.filterField === 'none' || !kpi.filterValue) return true;
+            return String((t as any)[kpi.filterField] || '').trim().toLowerCase() === kpi.filterValue.trim().toLowerCase();
+        });
+        const getVal = (t: SchedulingTaskData) => {
+            if (kpi.source === 'data') return (t['TASK_COST'] as number) || (t['MO_HH_COST'] as number) || 0;
+            if (kpi.source === 'pdr') return (t['PDR COST'] as number) || 0;
+            if (kpi.source === 'scaffolding') return (t['SCAFFOLDING_COST'] as number) || 0;
+            if (kpi.source === 'handling') return (t['HANDLING_COST'] as number) || 0;
+            return (t['TOTAL_COST'] as number) || 0;
+        };
+        const sum = matchingTasks.reduce((s, t) => s + getVal(t), 0);
+        const count = matchingTasks.length;
+        const pct = ca.tot > 0 ? (sum / ca.tot) * 100 : 0;
+        const avg = count > 0 ? sum / count : 0;
+        return { sum, pct, avg, count };
+    };
+
+    const filterValueOptionsForBuilder = useMemo(() => {
+        if (newCustomKpi.filterField === 'none') return [];
+        if (newCustomKpi.filterField === 'HANDLING_TYPE') {
+            return [...new Set(handlingRecords.map(h => (h.handlingType || '').trim()).filter(Boolean))].sort();
+        }
+        return [...new Set(tasks.map(t => String((t as any)[newCustomKpi.filterField] || '').trim()).filter(Boolean))].sort();
+    }, [newCustomKpi.filterField, tasks, handlingRecords]);
 
     // ── Zone combined data (bar + share) ──────────────────────────────────────
     const zoneBarData = zoneSorted.map(z => ({ name: z.name, Budget: z.value, pct: ca.tot > 0 ? +((z.value / ca.tot) * 100).toFixed(1) : 0 }));
@@ -531,16 +776,64 @@ export default function CostControlPage({ tasks, costData, evaluationData, costH
                             <p className="text-[8px] text-slate-600 uppercase tracking-[0.3em] font-black mt-0.5">Budgetary Intelligence Center · Decision Making</p>
                         </div>
                     </div>
-                    <div className="flex items-center gap-3 bg-white/[0.03] border border-white/5 rounded-2xl px-5 py-3">
-                        <Eye className="w-3.5 h-3.5 text-slate-400" />
-                        <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Options</span>
-                        <div className="w-px h-4 bg-white/10" />
-                        <label className="flex items-center gap-2 cursor-pointer" onClick={() => setShowLegend(v => !v)}>
-                            <div className={`w-8 h-4 rounded-full relative transition-all duration-300 ${showLegend ? 'bg-emerald-500' : 'bg-white/10'}`}>
-                                <div className={`absolute top-0.5 w-3 h-3 bg-white rounded-full shadow transition-all duration-300 ${showLegend ? 'left-4' : 'left-0.5'}`} />
-                            </div>
-                            <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Légende</span>
-                        </label>
+                    <div className="flex items-center gap-3">
+                        <button
+                            onClick={() => { setCustomizeTab('builder'); setIsCustomizeOpen(true); }}
+                            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-400 text-[9px] font-black uppercase tracking-widest transition-all active:scale-95"
+                        >
+                            <Plus className="w-3.5 h-3.5" /> KPI
+                        </button>
+                        <button
+                            onClick={() => { setCustomizeTab('kpis'); setIsCustomizeOpen(true); }}
+                            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-200 text-[9px] font-black uppercase tracking-widest transition-all active:scale-95"
+                        >
+                            <Sliders className="w-3.5 h-3.5 text-emerald-400" /> Personnaliser
+                        </button>
+                        <ReportExportMenu
+                            accent="cyan"
+                            onExportPDF={() => {
+                                const hasFilters = tf.length !== tasks.length;
+                                const activeCustom = customKpis
+                                    .filter(k => visibleKpiIds.includes(k.id))
+                                    .map(k => {
+                                        const ev = evaluateCustomKpi(k);
+                                        const val = k.metric === 'pct' ? `${ev.pct.toFixed(1)}%` : k.metric === 'count' ? String(ev.count) : fmt(k.metric === 'avg' ? ev.avg : ev.sum);
+                                        return { title: k.title, value: val, subtext: `${ev.count} éléments` };
+                                    });
+                                return exportCostReportPDF(tf, pdrItems, scaffoldingRecords, handlingRecords, {
+                                    projectName,
+                                    includeUnlinked: !hasFilters,
+                                    customKpis: activeCustom,
+                                    filterSummary: hasFilters ? `${tf.length} / ${tasks.length} tâches filtrées` : undefined,
+                                });
+                            }}
+                            onExportPPT={() => {
+                                const hasFilters = tf.length !== tasks.length;
+                                const activeCustom = customKpis
+                                    .filter(k => visibleKpiIds.includes(k.id))
+                                    .map(k => {
+                                        const ev = evaluateCustomKpi(k);
+                                        const val = k.metric === 'pct' ? `${ev.pct.toFixed(1)}%` : k.metric === 'count' ? String(ev.count) : fmt(k.metric === 'avg' ? ev.avg : ev.sum);
+                                        return { title: k.title, value: val, subtext: `${ev.count} éléments` };
+                                    });
+                                return exportCostReportPPT(tf, pdrItems, scaffoldingRecords, handlingRecords, {
+                                    projectName,
+                                    includeUnlinked: !hasFilters,
+                                    customKpis: activeCustom,
+                                    filterSummary: hasFilters ? `${tf.length} / ${tasks.length} tâches filtrées` : undefined,
+                                });
+                            }}
+                            onExportGlobalPDF={onExportGlobalPDF}
+                            onExportGlobalPPT={onExportGlobalPPT}
+                        />
+                        <div className="hidden sm:flex items-center gap-3 bg-white/[0.03] border border-white/5 rounded-2xl px-4 py-2.5">
+                            <label className="flex items-center gap-2 cursor-pointer" onClick={() => setShowLegend(v => !v)}>
+                                <div className={`w-8 h-4 rounded-full relative transition-all duration-300 ${showLegend ? 'bg-emerald-500' : 'bg-white/10'}`}>
+                                    <div className={`absolute top-0.5 w-3 h-3 bg-white rounded-full shadow transition-all duration-300 ${showLegend ? 'left-4' : 'left-0.5'}`} />
+                                </div>
+                                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Légende</span>
+                            </label>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -575,7 +868,7 @@ export default function CostControlPage({ tasks, costData, evaluationData, costH
                 {/* ══════════════════════════════════════════════════════════
                     BUDGET S-CURVE — Planned vs Executed
                 ══════════════════════════════════════════════════════════ */}
-                {scurveData.length > 0 && (() => {
+                {visibleSections.scurve && scurveData.length > 0 && (() => {
                     const totalPlanned = scurveData[scurveData.length - 1]?.planned ?? 0;
                     const totalExecuted = scurveData[scurveData.length - 1]?.executed ?? 0;
                     const execRate = totalPlanned > 0 ? (totalExecuted / totalPlanned) * 100 : 0;
@@ -676,17 +969,72 @@ export default function CostControlPage({ tasks, costData, evaluationData, costH
                     );
                 })()}
 
-                {/* ── KPI CARDS ── */}
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-5 anim-1">
-                    {[
-                        { icon: <Zap className="w-5 h-5" />, label: 'Budget Total', value: fmt(ca.tot), sub: `${tf.length} tâches`, accent: '#10b981', badge: 'CAPEX', pct: 100 },
-                        { icon: <Users className="w-5 h-5" />, label: "Main d'Œuvre", value: fmt(ca.mo), sub: `${((ca.mo / (ca.tot || 1)) * 100).toFixed(1)}% budget`, accent: '#3b82f6', badge: 'HH', pct: (ca.mo / (ca.tot || 1)) * 100 },
-                        { icon: <Layers className="w-5 h-5" />, label: 'Prestation', value: fmt(ca.pr), sub: `${((ca.pr / (ca.tot || 1)) * 100).toFixed(1)}% budget`, accent: '#6366f1', badge: 'POSTE', pct: (ca.pr / (ca.tot || 1)) * 100 },
-                        { icon: <Settings className="w-5 h-5" />, label: 'PDR', value: fmt(ca.pdr), sub: `${((ca.pdr / (ca.tot || 1)) * 100).toFixed(1)}% budget`, accent: '#f59e0b', badge: 'MAT', pct: (ca.pdr / (ca.tot || 1)) * 100 },
-                        { icon: <TrendingUp className="w-5 h-5" />, label: 'Échafaudage', value: fmt(ca.sc), sub: `${((ca.sc / (ca.tot || 1)) * 100).toFixed(1)}% budget`, accent: '#8b5cf6', pct: (ca.sc / (ca.tot || 1)) * 100 },
-                        { icon: <Clock className="w-5 h-5" />, label: 'Manutention', value: fmt(ca.hd), sub: `${((ca.hd / (ca.tot || 1)) * 100).toFixed(1)}% budget`, accent: '#06b6d4', pct: (ca.hd / (ca.tot || 1)) * 100 },
-                    ].map((c, i) => <KpiCard key={i} {...c} />)}
-                </div>
+                {/* ── CUSTOMIZABLE KPI CARDS ── */}
+                {(() => {
+                    const totalExecutedVal = scurveData.length > 0 ? (scurveData[scurveData.length - 1]?.executed ?? 0) : 0;
+                    const remainingVal = Math.max(0, ca.tot - totalExecutedVal);
+                    const topCompany = compMoSorted[0];
+                    const topZone = zoneSorted[0];
+
+                    const builtinCardMap: Record<BuiltInKpiId, any> = {
+                        total: { icon: <Zap className="w-5 h-5" />, label: 'Budget Total', value: fmt(ca.tot), sub: `${tf.length} tâches · ${ca.uniqueOTCount} OT`, accent: '#10b981', badge: 'TOTAL', pct: 100 },
+                        data: { icon: <Users className="w-5 h-5" />, label: 'Exécution (DATA)', value: fmt(ca.mo), sub: `${((ca.mo / (ca.tot || 1)) * 100).toFixed(1)}% budget`, accent: '#3b82f6', badge: 'DATA', pct: (ca.mo / (ca.tot || 1)) * 100 },
+                        pdr: {
+                            icon: <Package className="w-5 h-5" />,
+                            label: 'PDR (Pièces)',
+                            value: fmt(ca.pdr),
+                            sub: ca.unlinkedPdr > 0
+                                ? `${((ca.pdr / (ca.tot || 1)) * 100).toFixed(1)}% · dont ${fmtK(ca.unlinkedPdr)} hors DATA`
+                                : `${((ca.pdr / (ca.tot || 1)) * 100).toFixed(1)}% budget`,
+                            accent: '#f59e0b',
+                            badge: 'PDR',
+                            pct: (ca.pdr / (ca.tot || 1)) * 100
+                        },
+                        scaffolding: { icon: <TrendingUp className="w-5 h-5" />, label: 'Échafaudage', value: fmt(ca.sc), sub: `${((ca.sc / (ca.tot || 1)) * 100).toFixed(1)}% budget`, accent: '#8b5cf6', badge: 'SCAFF', pct: (ca.sc / (ca.tot || 1)) * 100 },
+                        handling: { icon: <Truck className="w-5 h-5" />, label: 'Manutention', value: fmt(ca.hd), sub: `${((ca.hd / (ca.tot || 1)) * 100).toFixed(1)}% budget`, accent: '#06b6d4', badge: 'HAND', pct: (ca.hd / (ca.tot || 1)) * 100 },
+                        cost_per_hh: { icon: <Clock className="w-5 h-5" />, label: 'Coût / H-H', value: fmt(ca.totalHH > 0 ? ca.tot / ca.totalHH : 0), sub: `${ca.totalHH.toFixed(0)} H-H totales`, accent: '#ec4899', badge: 'MAD/H' },
+                        avg_per_ot: { icon: <Target className="w-5 h-5" />, label: 'Coût Moyen / OT', value: fmt(ca.uniqueOTCount > 0 ? ca.tot / ca.uniqueOTCount : 0), sub: `${ca.uniqueOTCount} OT uniques`, accent: '#6366f1', badge: 'AVG' },
+                        additional_cost: { icon: <Tag className="w-5 h-5" />, label: 'Coûts Additionnels', value: fmt(ca.additionalTotal), sub: `${((ca.additionalTotal / (ca.tot || 1)) * 100).toFixed(1)}% du budget`, accent: '#f97316', badge: 'ADD', pct: (ca.additionalTotal / (ca.tot || 1)) * 100 },
+                        executed_vs_remaining: { icon: <Activity className="w-5 h-5" />, label: 'Exécuté / Restant', value: fmt(totalExecutedVal), sub: `Reste : ${fmtK(remainingVal)} (${ca.tot > 0 ? ((totalExecutedVal / ca.tot) * 100).toFixed(1) : '0'}%)`, accent: '#14b8a6', badge: 'EXEC', pct: ca.tot > 0 ? (totalExecutedVal / ca.tot) * 100 : 0 },
+                        extra_tasks: { icon: <AlertTriangle className="w-5 h-5" />, label: 'Surcoût Extra', value: fmt(extraTotalCost), sub: `${extraTasks.length} tâches suppl.`, accent: '#ef4444', badge: 'EXTRA' },
+                        top_company: { icon: <Briefcase className="w-5 h-5" />, label: 'Top Prestataire', value: topCompany ? fmt(topCompany.value) : '0 MAD', sub: topCompany ? `${topCompany.name} (${((topCompany.value / (ca.mo || 1)) * 100).toFixed(0)}%)` : 'Aucune donnée', accent: '#3b82f6', badge: 'TOP 1' },
+                        top_zone: { icon: <Layers className="w-5 h-5" />, label: 'Top Zone', value: topZone ? fmt(topZone.value) : '0 MAD', sub: topZone ? `${topZone.name} (${((topZone.value / (ca.tot || 1)) * 100).toFixed(0)}%)` : 'Aucune donnée', accent: '#8b5cf6', badge: 'ZONE' },
+                        critical_budget: { icon: <AlertTriangle className="w-5 h-5" />, label: 'Budget Critique', value: fmt(ca.criticalTotal), sub: `${((ca.criticalTotal / (ca.tot || 1)) * 100).toFixed(1)}% chemin critique`, accent: '#f43f5e', badge: 'CRIT', pct: (ca.criticalTotal / (ca.tot || 1)) * 100 },
+                    };
+
+                    const renderedBuiltins = visibleKpis.map(id => ({ key: id, ...builtinCardMap[id] })).filter(Boolean);
+                    const renderedCustoms = customKpis.map(ck => {
+                        const res = evaluateCustomKpi(ck);
+                        const valStr = ck.agg === 'pct' ? `${res.pct.toFixed(1)}%` : ck.agg === 'count' ? `${res.count}` : ck.agg === 'avg' ? fmt(res.avg) : fmt(res.sum);
+                        const subStr = ck.filterField === 'none'
+                            ? `${res.count} éléments · ${res.pct.toFixed(1)}%`
+                            : `${ck.filterValue || 'Tous'} · ${res.count} él. (${res.pct.toFixed(1)}%)`;
+                        return {
+                            key: ck.id,
+                            icon: <Sliders className="w-5 h-5" />,
+                            label: ck.title || 'KPI Personnalisé',
+                            value: valStr,
+                            sub: subStr,
+                            accent: ck.color || '#10b981',
+                            badge: 'CUSTOM',
+                            pct: ck.agg === 'pct' ? res.pct : (ca.tot > 0 ? Math.min(100, res.pct) : undefined),
+                        };
+                    });
+
+                    const allCards = [...renderedBuiltins, ...renderedCustoms];
+                    if (allCards.length === 0) return null;
+
+                    return (
+                        <div className={`grid gap-5 anim-1 ${
+                            allCards.length <= 2 ? 'grid-cols-1 md:grid-cols-2' :
+                            allCards.length === 3 ? 'grid-cols-1 md:grid-cols-3' :
+                            allCards.length === 4 ? 'grid-cols-2 lg:grid-cols-4' :
+                            'grid-cols-2 md:grid-cols-3 lg:grid-cols-5'
+                        }`}>
+                            {allCards.map(c => <KpiCard key={c.key} icon={c.icon} label={c.label} value={c.value} sub={c.sub} accent={c.accent} badge={c.badge} pct={c.pct} />)}
+                        </div>
+                    );
+                })()}
 
                 {/* ── FILTER BAR ── */}
                 <div className={`relative border rounded-[1.75rem] p-7 shadow-xl anim-2 overflow-hidden transition-all duration-500 ${hasFilters ? 'bg-[#0c1210] border-emerald-500/15' : 'bg-[#0b0d13] border-white/[0.04]'}`}>
@@ -732,12 +1080,13 @@ export default function CostControlPage({ tasks, costData, evaluationData, costH
                 </div>
 
                 {/* ═══════════════════════════════════════════════════════════
-                    ROW 1 — Budget Architecture: Donut + Cost-by-Company ranked list
+                    ROW 1 — Budget Architecture: Donut (4 composantes) + Prestataires
                 ═══════════════════════════════════════════════════════════ */}
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-7 anim-3">
+                {visibleSections.overview && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-7 anim-3">
 
-                    {/* Répartition Globale — 5-slice donut + inline legend */}
-                    <ChartCard title="Répartition Globale" sub="Architecture du budget par composante" icon={<BarChart2 className="w-4 h-4" />} color="#0ea5e9">
+                    {/* Répartition Globale — 4-slice donut + inline legend */}
+                    <ChartCard title="Répartition Globale" sub="Architecture du budget par composante (DATA · Scaff · Hand · PDR)" icon={<BarChart2 className="w-4 h-4" />} color="#0ea5e9">
                         <div className="h-[240px]">
                             <ResponsiveContainer width="100%" height="100%">
                                 <RechartsPie>
@@ -766,20 +1115,17 @@ export default function CostControlPage({ tasks, costData, evaluationData, costH
                         )}
                     </ChartCard>
 
-                    {/* MO par prestataire — ranked list */}
-                    <ChartCard title="Main d'Œuvre — par Prestataire" sub="Coût HH consolidé par société" icon={<Users className="w-4 h-4" />} color="#3b82f6">
+                    {/* Exécution (DATA) par prestataire — ranked list */}
+                    <ChartCard title="Exécution (DATA) — par Prestataire" sub="Coût direct consolidé par société" icon={<Users className="w-4 h-4" />} color="#3b82f6">
                         <RankedList data={compMoSorted} color="#3b82f6" total={ca.mo} />
                     </ChartCard>
-
-                    {/* Prestation par prestataire — ranked horizontal bars */}
-                    <ChartCard title="Prestation — par Prestataire" sub="Forfait poste par société" icon={<Target className="w-4 h-4" />} color="#6366f1">
-                        <RankedList data={compPrSorted} color="#6366f1" total={ca.pr} />
-                    </ChartCard>
                 </div>
+                )}
 
                 {/* ═══════════════════════════════════════════════════════════
                     ROW 2 — Budget par Famille (full-width ranked) + Zone (combined)
                 ═══════════════════════════════════════════════════════════ */}
+                {visibleSections.familyZone && (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-7 anim-4">
 
                     {/* Budget par Famille — searchable ranked list, scales to hundreds */}
@@ -832,10 +1178,12 @@ export default function CostControlPage({ tasks, costData, evaluationData, costH
                         <RankedList data={zoneSorted} color="#8b5cf6" total={ca.tot} maxRows={6} />
                     </ChartCard>
                 </div>
+                )}
 
                 {/* ═══════════════════════════════════════════════════════════
                     ROW 3 — PDR: dual-pivot card + Scaffolding dual-pivot
                 ═══════════════════════════════════════════════════════════ */}
+                {visibleSections.pdrScaff && (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-7 anim-4">
                     <DualPivotCard
                         title="Budget PDR" sub="Pièces de rechange · Famille ou Discipline"
@@ -850,49 +1198,47 @@ export default function CostControlPage({ tasks, costData, evaluationData, costH
                         totalFam={ca.sc} totalDisc={ca.sc}
                     />
                 </div>
+                )}
 
                 {/* ═══════════════════════════════════════════════════════════
-                    ROW 4 — Manutention dual-pivot + MO/Pr by Discipline
+                    ROW 4 — Manutention (Engin / Famille / Discipline) + Exécution par Discipline
                 ═══════════════════════════════════════════════════════════ */}
+                {visibleSections.handlingDisc && (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-7 anim-5">
-                    <DualPivotCard
-                        title="Manutention" sub="Logistique & levage · Famille ou Discipline"
-                        icon={<Truck className="w-4 h-4" />} color="#06b6d4"
-                        famData={famHdSorted} discData={discHdSorted}
-                        totalFam={ca.hd} totalDisc={ca.hd}
-                    />
-                    {/* MO + Prestation by discipline combined */}
-                    {(() => {
-                        const dData = dPivot === 'mo' ? discMoSorted : discPrSorted;
-                        const dTotal = dPivot === 'mo' ? ca.mo : ca.pr;
-                        const dColor = dPivot === 'mo' ? '#3b82f6' : '#6366f1';
-                        return (
-                            <ChartCard title="Main d'Œuvre & Prestation" sub="Vue par discipline technique" icon={<Users className="w-4 h-4" />} color="#3b82f6">
-                                <div className="flex items-center gap-1 bg-black/30 border border-white/[0.04] rounded-xl p-1 mb-4 w-fit">
-                                    {([['mo', "Main d'Œuvre"], ['pr', 'Prestation']] as const).map(([k, lbl]) => (
-                                        <button key={k} onClick={() => setDPivot(k)}
-                                            className="px-3 py-1.5 rounded-lg text-[8px] font-black uppercase tracking-widest transition-all"
-                                            style={dPivot === k ? { backgroundColor: dColor, color: '#000' } : { color: '#475569' }}>
-                                            {lbl}
-                                        </button>
-                                    ))}
-                                </div>
-                                <RankedList data={dData} color={dColor} total={dTotal} />
-                            </ChartCard>
-                        );
-                    })()}
+                    <ChartCard title="Manutention" sub="Logistique & levage · Par Engin, Famille ou Discipline" icon={<Truck className="w-4 h-4" />} color="#06b6d4">
+                        <div className="flex items-center gap-1 bg-black/30 border border-white/[0.04] rounded-xl p-1 mb-4 w-fit">
+                            {([['engin', 'Par Engin'], ['fam', 'Famille'], ['disc', 'Discipline']] as const).map(([k, lbl]) => (
+                                <button key={k} onClick={() => setHdPivot(k)}
+                                    className="px-3 py-1.5 rounded-lg text-[8px] font-black uppercase tracking-widest transition-all"
+                                    style={hdPivot === k ? { backgroundColor: '#06b6d4', color: '#000' } : { color: '#475569' }}>
+                                    {lbl}
+                                </button>
+                            ))}
+                        </div>
+                        <RankedList
+                            data={hdPivot === 'engin' ? enginHdSorted : hdPivot === 'fam' ? famHdSorted : discHdSorted}
+                            color="#06b6d4"
+                            total={hdPivot === 'engin' ? enginHdSorted.reduce((s, d) => s + d.value, 0) : ca.hd}
+                        />
+                    </ChartCard>
+
+                    <ChartCard title="Exécution (DATA) — par Discipline" sub="Coût direct ventilé par discipline technique" icon={<Users className="w-4 h-4" />} color="#3b82f6">
+                        <RankedList data={discMoSorted} color="#3b82f6" total={ca.mo} />
+                    </ChartCard>
                 </div>
+                )}
 
                 {/* ═══════════════════════════════════════════════════════════
-                    TRANSACTION JOURNAL
+                    TRANSACTION JOURNAL (Clean Direct Pricing Columns)
                 ═══════════════════════════════════════════════════════════ */}
+                {visibleSections.journal && (
                 <div className="bg-[#0b0d13] border border-white/[0.05] rounded-[1.75rem] overflow-hidden shadow-2xl anim-6">
                     <div className="px-8 py-5 border-b border-white/[0.04] flex items-center justify-between">
                         <div className="flex items-center gap-3">
                             <BookOpen className="w-4 h-4 text-slate-600" />
                             <div>
                                 <h3 className="text-[10px] font-black text-white uppercase tracking-[0.22em]">Journal des Transactions</h3>
-                                <p className="text-[8px] text-slate-700 uppercase tracking-wider mt-0.5">Détail granulaire · {tf.length} enregistrements</p>
+                                <p className="text-[8px] text-slate-700 uppercase tracking-wider mt-0.5">Détail granulaire (Qté × Prix U + Add. Cost) · {tf.length} enregistrements</p>
                             </div>
                         </div>
                         <div className="bg-white/[0.02] border border-white/5 rounded-xl px-5 py-2.5 flex items-center gap-3">
@@ -904,69 +1250,314 @@ export default function CostControlPage({ tasks, costData, evaluationData, costH
                         <table className="w-full text-left border-collapse">
                             <thead>
                                 <tr className="bg-white/[0.015]">
-                                    {['#', 'Task / OT', 'Famille · Zone', 'Type', 'Qté', 'MO / Prestation', 'PDR', 'Scaff', 'Manut', 'Total MAD'].map((h, i) => (
-                                        <th key={h} className={`px-5 py-4 text-[9px] font-black uppercase tracking-[0.2em] text-slate-600 ${i > 4 ? 'text-right' : ''}`}>{h}</th>
+                                    {['#', 'Task / OT', 'Famille · Zone', 'Unité', 'Qté', 'Prix U', 'Add. Cost', 'Exécution (DATA)', 'PDR', 'Scaff', 'Manut', 'Total MAD'].map((h, i) => (
+                                        <th key={h} className={`px-4 py-4 text-[9px] font-black uppercase tracking-[0.2em] text-slate-600 whitespace-nowrap ${i > 4 ? 'text-right' : ''}`}>{h}</th>
                                     ))}
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-white/[0.02]">
-                                {tf.slice(0, 200).map((t, idx) => {
-                                    const isHH = String(t['COST_TYPE']).toUpperCase() === 'HH';
-                                    const mo = isHH ? (t['MO_HH_COST'] as number || 0) : 0;
-                                    const pr = !isHH ? ((t['PRESTATION_COST'] as number) || (t['TASK_COST'] as number) || 0) : 0;
-                                    const valMP = isHH ? mo : pr;
-                                    const pdr = (t['PDR COST'] as number || 0);
-                                    const sc = (t['SCAFFOLDING_COST'] as number || 0);
-                                    const hd = (t['HANDLING_COST'] as number || 0);
-                                    const tot = (t['TOTAL_COST'] as number || 0);
-                                    const highCost = tot > (ca.tot / tf.length) * 3;
-                                    return (
-                                        <tr key={t.id || idx} className={`hover:bg-white/[0.02] transition-colors ${highCost ? 'border-l-2' : ''}`}
-                                            style={highCost ? { borderLeftColor: '#f59e0b' } : {}}>
-                                            <td className="px-5 py-4 text-[9px] font-black text-slate-700 tabular-nums">{idx + 1}</td>
-                                            <td className="px-5 py-4">
-                                                <p className="text-[10px] font-black text-white uppercase tracking-tight truncate max-w-[240px]">{t['GLOBAL TASKS']}</p>
-                                                <div className="flex gap-2 mt-0.5">
-                                                    <span className="text-[8px] font-black text-slate-600 bg-white/[0.04] px-1.5 py-0.5 rounded">OT {t.OT}</span>
-                                                    <span className="text-[8px] font-bold text-slate-700">{t.COMPANY}</span>
-                                                </div>
-                                            </td>
-                                            <td className="px-5 py-4">
-                                                <p className="text-[9px] font-bold text-slate-400 truncate max-w-[140px]">{t.FAMILLE || '—'}</p>
-                                                <p className="text-[8px] font-bold text-slate-600">{t.ZONE || '—'}</p>
-                                            </td>
-                                            <td className="px-5 py-4">
-                                                <span className={`text-[8px] font-black px-2 py-1 rounded-lg uppercase tracking-wider border ${isHH ? 'bg-blue-500/10 text-blue-400 border-blue-500/20' : 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20'}`}>
-                                                    {isHH ? 'H·H' : 'POSTE'}
-                                                </span>
-                                            </td>
-                                            <td className="px-5 py-4 text-[10px] font-bold text-slate-500 tabular-nums">{isHH ? `${t['Heures-Homme'] || 0}h` : `${t.QT || 0}`}</td>
-                                            <td className="px-5 py-4 text-right text-[10px] font-black text-white tabular-nums">{fmt(valMP)}</td>
-                                            <td className="px-5 py-4 text-right text-[10px] font-bold tabular-nums" style={{ color: '#f59e0b' }}>{fmt(pdr)}</td>
-                                            <td className="px-5 py-4 text-right text-[10px] font-bold tabular-nums" style={{ color: '#8b5cf6' }}>{fmt(sc)}</td>
-                                            <td className="px-5 py-4 text-right text-[10px] font-bold tabular-nums" style={{ color: '#06b6d4' }}>{fmt(hd)}</td>
-                                            <td className="px-5 py-4 text-right tabular-nums">
-                                                <span className={`text-sm font-black ${highCost ? 'text-amber-400' : 'text-emerald-400'}`}>{fmt(tot)}</span>
-                                            </td>
-                                        </tr>
-                                    );
-                                })}
+                                {(() => {
+                                    const seenJournalOT = new Set<string>();
+                                    return tf.slice(0, 200).map((t, idx) => {
+                                        const otStr = String(t.OT || '').trim();
+                                        const isFirstForOT = !otStr || !seenJournalOT.has(otStr);
+                                        if (otStr) seenJournalOT.add(otStr);
+                                        const dataCost = (t['TASK_COST'] as number) || (t['MO_HH_COST'] as number) || (t['PRESTATION_COST'] as number) || 0;
+                                        const pdr = isFirstForOT ? (otStr && pdrItems.length > 0 ? (domainCostsByOT.pdrByOT.get(otStr) || 0) : ((t['PDR COST'] as number) || 0)) : 0;
+                                        const sc = isFirstForOT ? (otStr && scaffoldingRecords.length > 0 ? (domainCostsByOT.scaffByOT.get(otStr) || 0) : ((t['SCAFFOLDING_COST'] as number) || 0)) : 0;
+                                        const hd = isFirstForOT ? (otStr && handlingRecords.length > 0 ? (domainCostsByOT.handByOT.get(otStr) || 0) : ((t['HANDLING_COST'] as number) || 0)) : 0;
+                                        const tot = dataCost + pdr + sc + hd;
+                                        const highCost = tf.length > 0 && tot > (ca.tot / tf.length) * 3;
+                                        return (
+                                            <tr key={t.id || idx} className={`hover:bg-white/[0.02] transition-colors ${highCost ? 'border-l-2' : ''}`}
+                                                style={highCost ? { borderLeftColor: '#f59e0b' } : {}}>
+                                                <td className="px-4 py-4 text-[9px] font-black text-slate-700 tabular-nums">{idx + 1}</td>
+                                                <td className="px-4 py-4">
+                                                    <p className="text-[10px] font-black text-white uppercase tracking-tight truncate max-w-[220px]">{t['GLOBAL TASKS']}</p>
+                                                    <div className="flex gap-2 mt-0.5">
+                                                        <span className="text-[8px] font-black text-slate-600 bg-white/[0.04] px-1.5 py-0.5 rounded">OT {t.OT}</span>
+                                                        <span className="text-[8px] font-bold text-slate-700">{t.COMPANY}</span>
+                                                    </div>
+                                                </td>
+                                                <td className="px-4 py-4">
+                                                    <p className="text-[9px] font-bold text-slate-400 truncate max-w-[130px]">{t.FAMILLE || '—'}</p>
+                                                    <p className="text-[8px] font-bold text-slate-600">{t.ZONE || '—'}</p>
+                                                </td>
+                                                <td className="px-4 py-4">
+                                                    <span className="text-[9px] font-black text-slate-400 uppercase">{t.Unite || '—'}</span>
+                                                </td>
+                                                <td className="px-4 py-4 text-[10px] font-bold text-slate-300 tabular-nums">{t.QT ?? 0}</td>
+                                                <td className="px-4 py-4 text-right text-[10px] font-bold text-slate-400 tabular-nums">{fmt(Number(t['Prix U']) || 0)}</td>
+                                                <td className="px-4 py-4 text-right text-[10px] font-bold text-slate-500 tabular-nums">{fmt(Number(t['Additional Cost']) || 0)}</td>
+                                                <td className="px-4 py-4 text-right text-[10px] font-black text-blue-400 tabular-nums">{fmt(dataCost)}</td>
+                                                <td className="px-4 py-4 text-right text-[10px] font-bold tabular-nums" style={{ color: '#f59e0b' }}>{fmt(pdr)}</td>
+                                                <td className="px-4 py-4 text-right text-[10px] font-bold tabular-nums" style={{ color: '#8b5cf6' }}>{fmt(sc)}</td>
+                                                <td className="px-4 py-4 text-right text-[10px] font-bold tabular-nums" style={{ color: '#06b6d4' }}>{fmt(hd)}</td>
+                                                <td className="px-4 py-4 text-right tabular-nums">
+                                                    <span className={`text-sm font-black ${highCost ? 'text-amber-400' : 'text-emerald-400'}`}>{fmt(tot)}</span>
+                                                </td>
+                                            </tr>
+                                        );
+                                    });
+                                })()}
                             </tbody>
                             <tfoot className="bg-white/[0.015] border-t border-white/[0.05]">
                                 <tr>
-                                    <td colSpan={5} className="px-5 py-5 text-[9px] font-black text-slate-600 uppercase tracking-[0.2em]">Consolidation · {tf.length} tâches</td>
-                                    <td className="px-5 py-5 text-right text-[10px] font-black text-white tabular-nums">{fmt(ca.mo + ca.pr)}</td>
-                                    <td className="px-5 py-5 text-right text-[10px] font-black tabular-nums" style={{ color: '#f59e0b' }}>{fmt(ca.pdr)}</td>
-                                    <td className="px-5 py-5 text-right text-[10px] font-black tabular-nums" style={{ color: '#8b5cf6' }}>{fmt(ca.sc)}</td>
-                                    <td className="px-5 py-5 text-right text-[10px] font-black tabular-nums" style={{ color: '#06b6d4' }}>{fmt(ca.hd)}</td>
-                                    <td className="px-5 py-5 text-right text-base font-black text-emerald-400 tabular-nums">{fmt(ca.tot)}</td>
+                                    <td colSpan={7} className="px-4 py-5 text-[9px] font-black text-slate-600 uppercase tracking-[0.2em]">Consolidation · {tf.length} tâches</td>
+                                    <td className="px-4 py-5 text-right text-[10px] font-black text-blue-400 tabular-nums">{fmt(ca.mo)}</td>
+                                    <td className="px-4 py-5 text-right text-[10px] font-black tabular-nums" style={{ color: '#f59e0b' }}>{fmt(ca.pdr)}</td>
+                                    <td className="px-4 py-5 text-right text-[10px] font-black tabular-nums" style={{ color: '#8b5cf6' }}>{fmt(ca.sc)}</td>
+                                    <td className="px-4 py-5 text-right text-[10px] font-black tabular-nums" style={{ color: '#06b6d4' }}>{fmt(ca.hd)}</td>
+                                    <td className="px-4 py-5 text-right text-base font-black text-emerald-400 tabular-nums">{fmt(ca.tot)}</td>
                                 </tr>
                             </tfoot>
                         </table>
                     </div>
                 </div>
+                )}
             </div>
-            
+
+            {/* ── CUSTOMIZE DASHBOARD MODAL ── */}
+            {isCustomizeOpen && (
+                <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200" onClick={() => setIsCustomizeOpen(false)}>
+                    <div className="bg-[#0b0e16] border border-white/10 rounded-[2rem] w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl" onClick={e => e.stopPropagation()}>
+                        {/* Modal Header */}
+                        <div className="px-7 py-5 border-b border-white/[0.06] flex items-center justify-between">
+                            <div className="flex items-center gap-3">
+                                <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-emerald-400">
+                                    <Sliders className="w-5 h-5" />
+                                </div>
+                                <div>
+                                    <h2 className="text-sm font-black text-white uppercase tracking-[0.2em]">Personnaliser Financial Command</h2>
+                                    <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest mt-0.5">Choisissez vos KPIs, créez des indicateurs sur mesure et masquez les blocs inutiles</p>
+                                </div>
+                            </div>
+                            <button onClick={() => setIsCustomizeOpen(false)} className="w-9 h-9 rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-400 hover:text-white transition-all">
+                                <X className="w-4 h-4" />
+                            </button>
+                        </div>
+
+                        {/* Tabs */}
+                        <div className="px-7 pt-4 flex items-center gap-2 border-b border-white/[0.05] pb-4">
+                            {([
+                                ['kpis', `Cartes KPI (${visibleKpis.length + customKpis.length})`],
+                                ['builder', '+ Créer un KPI'],
+                                ['sections', 'Sections & Graphiques'],
+                            ] as const).map(([id, lbl]) => (
+                                <button key={id} onClick={() => setCustomizeTab(id)}
+                                    className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all border ${
+                                        customizeTab === id
+                                            ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400'
+                                            : 'bg-white/[0.03] border-white/[0.05] text-slate-500 hover:text-slate-200'
+                                    }`}>
+                                    {lbl}
+                                </button>
+                            ))}
+                        </div>
+
+                        {/* Body */}
+                        <div className="p-7 overflow-y-auto flex-1 space-y-6 custom-scrollbar">
+                            {customizeTab === 'kpis' && (
+                                <>
+                                    {(['Essentiel', 'Avancé'] as const).map(group => (
+                                        <div key={group} className="space-y-3">
+                                            <p className="text-[9px] font-black text-slate-500 uppercase tracking-[0.25em]">{group === 'Essentiel' ? 'KPIs Essentiels' : 'KPIs Avancés'}</p>
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                                {BUILTIN_KPI_META.filter(m => m.group === group).map(m => {
+                                                    const active = visibleKpis.includes(m.id);
+                                                    return (
+                                                        <button key={m.id}
+                                                            onClick={() => setVisibleKpis(prev => prev.includes(m.id) ? prev.filter(x => x !== m.id) : [...prev, m.id])}
+                                                            className={`flex items-start gap-3 p-3.5 rounded-xl border text-left transition-all ${
+                                                                active ? 'bg-emerald-500/10 border-emerald-500/30' : 'bg-white/[0.02] border-white/[0.05] hover:border-white/15'
+                                                            }`}>
+                                                            <div className={`w-4 h-4 rounded mt-0.5 flex items-center justify-center shrink-0 border ${active ? 'bg-emerald-500 border-emerald-400 text-black' : 'border-white/20'}`}>
+                                                                {active && <Check className="w-3 h-3" strokeWidth={3} />}
+                                                            </div>
+                                                            <div className="min-w-0">
+                                                                <p className={`text-xs font-black ${active ? 'text-white' : 'text-slate-400'}`}>{m.label}</p>
+                                                                <p className="text-[10px] text-slate-500 mt-0.5">{m.desc}</p>
+                                                            </div>
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    ))}
+
+                                    {customKpis.length > 0 && (
+                                        <div className="space-y-3 pt-2 border-t border-white/[0.06]">
+                                            <p className="text-[9px] font-black text-emerald-400 uppercase tracking-[0.25em]">Vos KPIs Personnalisés ({customKpis.length})</p>
+                                            <div className="space-y-2">
+                                                {customKpis.map(ck => {
+                                                    const res = evaluateCustomKpi(ck);
+                                                    return (
+                                                        <div key={ck.id} className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.06]">
+                                                            <div className="flex items-center gap-3 min-w-0">
+                                                                <div className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: ck.color }} />
+                                                                <div className="min-w-0">
+                                                                    <p className="text-xs font-black text-white truncate">{ck.title}</p>
+                                                                    <p className="text-[10px] text-slate-500 uppercase">
+                                                                        {ck.source} · {ck.filterField === 'none' ? 'Global' : `${ck.filterField}: ${ck.filterValue || 'Tous'}`} · {fmt(res.sum)}
+                                                                    </p>
+                                                                </div>
+                                                            </div>
+                                                            <button onClick={() => setCustomKpis(prev => prev.filter(x => x.id !== ck.id))}
+                                                                className="p-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition-all" title="Supprimer">
+                                                                <Trash2 className="w-3.5 h-3.5" />
+                                                            </button>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    )}
+                                </>
+                            )}
+
+                            {customizeTab === 'builder' && (() => {
+                                const previewRes = evaluateCustomKpi({ id: 'preview', ...newCustomKpi });
+                                const previewVal = newCustomKpi.agg === 'pct' ? `${previewRes.pct.toFixed(1)}%` : newCustomKpi.agg === 'count' ? `${previewRes.count}` : newCustomKpi.agg === 'avg' ? fmt(previewRes.avg) : fmt(previewRes.sum);
+                                return (
+                                    <div className="space-y-5">
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                            <div className="space-y-1.5 sm:col-span-2">
+                                                <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Titre de la carte KPI</label>
+                                                <input type="text" value={newCustomKpi.title}
+                                                    onChange={e => setNewCustomKpi(p => ({ ...p, title: e.target.value }))}
+                                                    placeholder="Ex: Budget Nacelle, Coût MMSE, Zone Four..."
+                                                    className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-sm text-white font-bold focus:outline-none focus:border-emerald-500/40" />
+                                            </div>
+                                            <div className="space-y-1.5">
+                                                <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Source de Coût</label>
+                                                <select value={newCustomKpi.source} onChange={e => setNewCustomKpi(p => ({ ...p, source: e.target.value as any }))}
+                                                    className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-xs font-bold text-white">
+                                                    <option value="total">Budget Total (Tout)</option>
+                                                    <option value="data">Exécution (DATA)</option>
+                                                    <option value="scaffolding">Échafaudage</option>
+                                                    <option value="handling">Manutention</option>
+                                                    <option value="pdr">PDR (Pièces)</option>
+                                                </select>
+                                            </div>
+                                            <div className="space-y-1.5">
+                                                <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Type de Calcul</label>
+                                                <select value={newCustomKpi.agg} onChange={e => setNewCustomKpi(p => ({ ...p, agg: e.target.value as any }))}
+                                                    className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-xs font-bold text-white">
+                                                    <option value="sum">Somme (MAD)</option>
+                                                    <option value="pct">Part du Budget (%)</option>
+                                                    <option value="avg">Moyenne (MAD)</option>
+                                                    <option value="count">Nombre d'éléments / OT</option>
+                                                </select>
+                                            </div>
+                                            <div className="space-y-1.5">
+                                                <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Filtrer par</label>
+                                                <select value={newCustomKpi.filterField} onChange={e => setNewCustomKpi(p => ({ ...p, filterField: e.target.value as any, filterValue: '' }))}
+                                                    className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-xs font-bold text-white">
+                                                    <option value="none">Aucun filtre (Tout le projet)</option>
+                                                    <option value="COMPANY">Prestataire (Company)</option>
+                                                    <option value="ZONE">Zone</option>
+                                                    <option value="FAMILLE">Famille</option>
+                                                    <option value="DISCIPLINE">Discipline</option>
+                                                    <option value="HANDLING_TYPE">Engin (Handling Type)</option>
+                                                    <option value="Type de Maintenance">Type de Maintenance</option>
+                                                </select>
+                                            </div>
+                                            <div className="space-y-1.5">
+                                                <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Valeur du filtre</label>
+                                                <input type="text" list="custom-kpi-filter-vals"
+                                                    disabled={newCustomKpi.filterField === 'none'}
+                                                    value={newCustomKpi.filterValue}
+                                                    onChange={e => setNewCustomKpi(p => ({ ...p, filterValue: e.target.value }))}
+                                                    placeholder={newCustomKpi.filterField === 'none' ? '—' : 'Choisir ou saisir...'}
+                                                    className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-xs font-bold text-white disabled:opacity-40" />
+                                                <datalist id="custom-kpi-filter-vals">
+                                                    {filterValueOptionsForBuilder.map(v => <option key={v} value={v} />)}
+                                                </datalist>
+                                            </div>
+                                            <div className="space-y-1.5 sm:col-span-2">
+                                                <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Couleur</label>
+                                                <div className="flex items-center gap-2">
+                                                    {PALETTE.slice(0, 8).map(col => (
+                                                        <button key={col} type="button" onClick={() => setNewCustomKpi(p => ({ ...p, color: col }))}
+                                                            className={`w-7 h-7 rounded-full border-2 transition-transform ${newCustomKpi.color === col ? 'scale-110 border-white' : 'border-transparent opacity-60 hover:opacity-100'}`}
+                                                            style={{ backgroundColor: col }} />
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {/* Live Preview */}
+                                        <div className="p-4 rounded-2xl border border-white/10 bg-black/40 flex items-center justify-between">
+                                            <div>
+                                                <p className="text-[8px] font-black text-slate-500 uppercase tracking-widest">Aperçu en direct</p>
+                                                <p className="text-xs font-black text-white mt-0.5">{newCustomKpi.title || 'Mon KPI Personnalisé'}</p>
+                                                <p className="text-[10px] text-slate-500">{previewRes.count} éléments · {previewRes.pct.toFixed(1)}% du budget</p>
+                                            </div>
+                                            <p className="text-2xl font-black tabular-nums" style={{ color: newCustomKpi.color }}>{previewVal}</p>
+                                        </div>
+
+                                        <button
+                                            type="button"
+                                            disabled={!newCustomKpi.title.trim()}
+                                            onClick={() => {
+                                                const created: CustomKpiDef = { id: `ck_${Date.now()}`, ...newCustomKpi, title: newCustomKpi.title.trim() };
+                                                setCustomKpis(prev => [...prev, created]);
+                                                setNewCustomKpi({ title: '', source: 'total', filterField: 'COMPANY', filterValue: '', agg: 'sum', color: '#10b981' });
+                                                setCustomizeTab('kpis');
+                                            }}
+                                            className="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-black text-xs font-black uppercase tracking-widest transition-all"
+                                        >
+                                            Ajouter cette carte KPI au Dashboard
+                                        </button>
+                                    </div>
+                                );
+                            })()}
+
+                            {customizeTab === 'sections' && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    {SECTION_META.map(sec => {
+                                        const active = visibleSections[sec.id];
+                                        return (
+                                            <button key={sec.id}
+                                                onClick={() => setVisibleSections(prev => ({ ...prev, [sec.id]: !prev[sec.id] }))}
+                                                className={`flex items-start gap-3 p-4 rounded-xl border text-left transition-all ${
+                                                    active ? 'bg-emerald-500/10 border-emerald-500/30' : 'bg-white/[0.02] border-white/[0.05] hover:border-white/15'
+                                                }`}>
+                                                <div className={`w-4 h-4 rounded mt-0.5 flex items-center justify-center shrink-0 border ${active ? 'bg-emerald-500 border-emerald-400 text-black' : 'border-white/20'}`}>
+                                                    {active && <Check className="w-3 h-3" strokeWidth={3} />}
+                                                </div>
+                                                <div>
+                                                    <p className={`text-xs font-black ${active ? 'text-white' : 'text-slate-400'}`}>{sec.label}</p>
+                                                    <p className="text-[10px] text-slate-500 mt-0.5">{sec.desc}</p>
+                                                </div>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Footer */}
+                        <div className="px-7 py-4 border-t border-white/[0.06] flex items-center justify-between bg-black/30">
+                            <button
+                                onClick={() => {
+                                    setVisibleKpis(DEFAULT_VISIBLE_KPIS);
+                                    setCustomKpis([]);
+                                    setVisibleSections(DEFAULT_VISIBLE_SECTIONS);
+                                }}
+                                className="flex items-center gap-2 text-[10px] font-black text-slate-500 hover:text-white uppercase tracking-widest transition-colors"
+                            >
+                                <RotateCcw className="w-3.5 h-3.5" /> Réinitialiser par défaut
+                            </button>
+                            <button onClick={() => setIsCustomizeOpen(false)}
+                                className="px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-[10px] font-black uppercase tracking-widest transition-all">
+                                Terminer
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             <ExtraTaskAnalyticsModal 
                 isOpen={isExtraTaskModalOpen} 
                 onClose={() => setIsExtraTaskModalOpen(false)} 

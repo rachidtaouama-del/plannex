@@ -6,6 +6,9 @@ import { TheoreticalTeamTasksModal } from './TheoreticalTeamTasksModal';
 import { exportToXLSX } from '../services/specialListXlsxExportService';
 import { calculateSchedule } from '../services/schedulingService';
 import { AdvancedKPIs } from './AdvancedKPIs';
+import { ReportExportMenu } from './ReportExportMenu';
+import { exportDashboardReportPDF } from '../services/executivePdfReportService';
+import { exportDashboardReportPPT } from '../services/executivePptReportService';
 
 interface CriticalPathModalProps {
   isOpen: boolean;
@@ -182,6 +185,9 @@ export interface ProjectDashboardProps {
   // Prop passed from parent to allow rendering the DataHealth status
   results?: CalculationResults;
   onNavigateToPortal?: () => void;
+  projectName?: string;
+  onExportGlobalPDF?: () => Promise<void>;
+  onExportGlobalPPT?: () => Promise<void>;
 }
 
 interface KpiDetail {
@@ -447,7 +453,7 @@ const EstimationPanel: React.FC<EstimationPanelProps> = ({ tasks, shutdownParams
   );
 };
 
-export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({ tasks, shutdownParams, onModifyParams, onStartScheduling, onBack, results, onNavigateToPortal }) => {
+export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({ tasks, shutdownParams, onModifyParams, onStartScheduling, onBack, results, onNavigateToPortal, projectName, onExportGlobalPDF, onExportGlobalPPT }) => {
   const [isCriticalPathModalOpen, setIsCriticalPathModalOpen] = useState(false);
   const [isPreparationsPreviewOpen, setIsPreparationsPreviewOpen] = useState(false);
   const [theoreticalTasksModalData, setTheoreticalTasksModalData] = useState<{ teamName: string, tasks: SchedulingTaskData[] } | null>(null);
@@ -587,7 +593,7 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({ tasks, shutd
   return (
     <div className="min-h-screen bg-[#06080C] p-4 sm:p-6 lg:p-8">
       {/* -------------------- ACTIONS HAUT DU DASHBOARD -------------------- */}
-      <div className="mb-8 flex justify-end gap-4 relative z-50">
+      <div className="mb-8 flex flex-wrap items-center justify-end gap-4 relative z-50">
         {dataHealth && dataHealth.status !== 'clean' && (
           <button
             onClick={() => setIsDataHealthModalOpen(true)}
@@ -600,6 +606,13 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({ tasks, shutd
             </div>
           </button>
         )}
+        <ReportExportMenu
+          accent="blue"
+          onExportPDF={() => exportDashboardReportPDF(tasks, shutdownParams, { projectName })}
+          onExportPPT={() => exportDashboardReportPPT(tasks, shutdownParams, { projectName })}
+          onExportGlobalPDF={onExportGlobalPDF}
+          onExportGlobalPPT={onExportGlobalPPT}
+        />
       </div>
 
       {/* -------------------- KPIS PRINCIPAUX -------------------- */}

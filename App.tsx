@@ -970,6 +970,7 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
       error: null,
       parameters: schedulingParams,
       handlingRecords: schedulingState?.handlingRecords || [],
+      permitRecords: schedulingState?.permitRecords || [],
       onNavigateToTeamView: handleNavigateToTeamView,
       onNavigateToEvaluationView: handleNavigateToEvaluationView,
       onNavigateToHotReview: handleNavigateToHotReview,
@@ -984,7 +985,7 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
       onNavigateToAICopilot: handleNavigateToAICopilot,
     };
   }, [
-    schedulingResults, schedulingParams, schedulingState?.handlingRecords, isColdStopFlow,
+    schedulingResults, schedulingParams, schedulingState?.handlingRecords, schedulingState?.permitRecords, isColdStopFlow,
     customCriticalPaths, setCustomCriticalPaths,
     handleNavigateToTeamView, handleNavigateToEvaluationView, handleNavigateToHotReview,
     handleBackToScheduling, handleNavigateToPortal, handleNavigateToDashboard,
@@ -1224,6 +1225,7 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
                         'TOTAL TASK COST': st['TOTAL TASK COST'] ?? 0,
                         'PDR COST': st['PDR COST'] ?? 0,
                         pdrItems: st.pdrItems || [],
+                        permitRecords: st.permitRecords || [],
                         // ── Computed cost fields (persisted since v1.2.41) ──
                         'TOTAL_COST': st['TOTAL_COST'] ?? st['TOTAL TASK COST'] ?? 0,
                         'MO_HH_COST': st['MO_HH_COST'] ?? 0,
@@ -1340,6 +1342,7 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
                       'TOTAL TASK COST': st['TOTAL TASK COST'] ?? 0,
                       'PDR COST': st['PDR COST'] ?? 0,
                       pdrItems: st.pdrItems || [],
+                      permitRecords: st.permitRecords || [],
                       // ── Computed cost fields (persisted since v1.2.41) ──
                       'TOTAL_COST': st['TOTAL_COST'] ?? st['TOTAL TASK COST'] ?? 0,
                       'MO_HH_COST': st['MO_HH_COST'] ?? 0,
@@ -1652,6 +1655,7 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
 
                 return {
                   ...t,
+                  permitRecords: relevantPermits,
                   permisLevage: hasLevage ? 1 : 0,
                   'permis Levage Readiness': levageReady ? 1 : 0,
                   permisTravailHauteur: hasHauteur ? 1 : 0,
@@ -1711,7 +1715,7 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
         if (!isAuthenticated) return <LandingPage onEnterApp={handleEnterApp} setPage={handleSetPage} />;
         return (
           <LiveNavigationPage
-            tasks={(schedulingState?.mapTasks && schedulingState.mapTasks.length > 0) ? schedulingState.mapTasks : (schedulingState?.tasks || [])}
+            tasks={schedulingState?.tasks || []}
             onBack={() => {
               setSchedulingStep('dashboard');
               handleSetPage('scheduling');

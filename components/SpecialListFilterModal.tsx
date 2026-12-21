@@ -1,19 +1,26 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import type { AppParameters, ScheduledTask } from '../types';
+import { getPermitVisual } from '../services/permitUtils';
+import {
+    getDefaultPermitSafetyNote,
+    getDefaultPermitChecklistItems,
+    type PermitPdfOptions,
+    type PermitPdfChecklistItem,
+} from '../services/permitTaskPdfExportService';
 
 interface SpecialListFilterModalProps {
     isOpen: boolean;
     onClose: () => void;
-    onApply: (filter: { start: Date, end: Date } | null, newDateRange: { start: string, end: string }, customTitle?: string, selectedColumns?: string[]) => void;
+    onApply: (filter: { start: Date, end: Date } | null, newDateRange: { start: string, end: string }, customTitle?: string, selectedColumns?: string[], permitOptions?: PermitPdfOptions) => void;
     title: string;
     parameters: AppParameters;
     tasks: ScheduledTask[];
     allTasks?: ScheduledTask[];
-    onDownloadFiltered: (tasks: ScheduledTask[], newDateRange: { start: string, end: string }, customTitle?: string, selectedColumns?: string[]) => Promise<void>;
+    onDownloadFiltered: (tasks: ScheduledTask[], newDateRange: { start: string, end: string }, customTitle?: string, selectedColumns?: string[], permitOptions?: PermitPdfOptions) => Promise<void>;
     onDownloadXLSX: (tasks: ScheduledTask[], newDateRange: { start: string, end: string }) => void;
     initialRange: { start: string, end: string } | null;
-    listType?: 'highRisk' | 'preparations' | 'scaffolding' | 'handling' | 'shiftWork' | 'pth' | 'pf' | 'pp' | 'pl' | 'pe' | 'thr' | 'simops' | null;
+    listType?: 'highRisk' | 'preparations' | 'scaffolding' | 'handling' | 'shiftWork' | 'pth' | 'pf' | 'pp' | 'pl' | 'pe' | 'thr' | 'simops' | `permit:${string}` | null;
 }
 
 const toDateTimeLocal = (dateStr: string) => {
@@ -235,16 +242,35 @@ export const SpecialListFilterModal: React.FC<SpecialListFilterModalProps> = ({
     const [isDownloading, setIsDownloading] = useState(false);
     const [customTitle, setCustomTitle] = useState('');
     const [selectedColumns, setSelectedColumns] = useState<string[]>([]);
+    // Opt-in HSE sections for Permit PDFs (unchecked by default)
+    const [includeSafetyBanner, setIncludeSafetyBanner] = useState(false);
+    const [customSafetyNote, setCustomSafetyNote] = useState('');
+    const [includeChecklist, setIncludeChecklist] = useState(false);
+    const [customChecklistItems, setCustomChecklistItems] = useState<PermitPdfChecklistItem[]>([]);
 
     const isShiftWork = listType === 'shiftWork';
     const isPreparations = listType === 'preparations';
     const isHighRisk = listType === 'highRisk' || listType === 'thr';
     const isScaffolding = listType === 'scaffolding';
     const isHandling = listType === 'handling';
-    const isPermit = ['pth', 'pf', 'pp', 'pl', 'pe'].includes(listType as string);
+    const dynamicPermitName = typeof listType === 'string' && listType.startsWith('permit:') ? listType.slice(7) : null;
+    const isPermit = Boolean(dynamicPermitName) || ['pth', 'pf', 'pp', 'pl', 'pe'].includes(listType as string);
     const hasAdvancedOptions = isPreparations || isHighRisk || isScaffolding || isHandling || isPermit;
 
-    const palette = (listType && TYPE_PALETTE[listType]) ? TYPE_PALETTE[listType] : defaultPalette;
+    const palette = useMemo(() => {
+        if (dynamicPermitName) {
+            const pv = getPermitVisual(dynamicPermitName);
+            return {
+                accent: pv.hex,
+                accentText: pv.textClass,
+                accentBg: pv.badgeBgClass,
+                accentBorder: pv.badgeBorderClass,
+                glow: pv.dotBgClass,
+                icon: <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /></svg>,
+            };
+        }
+        return (listType && TYPE_PALETTE[listType]) ? TYPE_PALETTE[listType] : defaultPalette;
+    }, [listType, dynamicPermitName]);
 
     const prevListType = React.useRef<string | null>(null);
 
@@ -258,14 +284,53 @@ export const SpecialListFilterModal: React.FC<SpecialListFilterModalProps> = ({
                 setRangeEnd(toDateTimeLocal(parameters.shutdownEnd));
             }
             if (listType !== prevListType.current) {
-                if (listType && DEFAULT_TITLES[listType]) setCustomTitle(DEFAULT_TITLES[listType]);
-                if (listType && COLUMN_OPTIONS[listType]) {
-                    setSelectedColumns(COLUMN_OPTIONS[listType].filter(c => c.default).map(c => c.key));
+                if (dynamicPermitName) {
+                    setCustomTitle(`LISTE ${dynamicPermitName.toUpperCase()}`);
+                    setSelectedColumns(COLUMN_OPTIONS.pth.filter(c => c.default).map(c => c.key));
+                } else {
+                    if (listType && DEFAULT_TITLES[listType]) setCustomTitle(DEFAULT_TITLES[listType]);
+                    if (listType && COLUMN_OPTIONS[listType]) {
+                        setSelectedColumns(COLUMN_OPTIONS[listType].filter(c => c.default).map(c => c.key));
+                    }
+                }
+                if (isPermit) {
+                    const pKey = dynamicPermitName || String(listType || '');
+                    setIncludeSafetyBanner(false);
+                    setIncludeChecklist(false);
+                    try {
+                        const savedRaw = localStorage.getItem(`plannex_permit_hse_${pKey.toLowerCase()}`);
+                        if (savedRaw) {
+                            const saved = JSON.parse(savedRaw);
+                            setCustomSafetyNote(typeof saved.safetyNote === 'string' ? saved.safetyNote : getDefaultPermitSafetyNote(pKey));
+                            setCustomChecklistItems(Array.isArray(saved.checklist) ? saved.checklist : getDefaultPermitChecklistItems(pKey));
+                        } else {
+                            setCustomSafetyNote(getDefaultPermitSafetyNote(pKey));
+                            setCustomChecklistItems(getDefaultPermitChecklistItems(pKey));
+                        }
+                    } catch {
+                        setCustomSafetyNote(getDefaultPermitSafetyNote(pKey));
+                        setCustomChecklistItems(getDefaultPermitChecklistItems(pKey));
+                    }
                 }
                 prevListType.current = listType || null;
             }
         }
-    }, [isOpen, initialRange, parameters, listType]);
+    }, [isOpen, initialRange, parameters, listType, dynamicPermitName, isPermit]);
+
+    const persistPermitHse = (note: string, checklist: PermitPdfChecklistItem[]) => {
+        if (!isPermit) return;
+        const pKey = dynamicPermitName || String(listType || '');
+        try {
+            localStorage.setItem(`plannex_permit_hse_${pKey.toLowerCase()}`, JSON.stringify({ safetyNote: note, checklist }));
+        } catch { /* ignore storage quota */ }
+    };
+
+    const currentPermitOptions: PermitPdfOptions | undefined = isPermit ? {
+        includeSafetyBanner,
+        customSafetyNote,
+        includeChecklist,
+        customChecklistItems,
+    } : undefined;
 
     const filteredTasks = useMemo(() => {
         if (!rangeStart || !rangeEnd) return [];
@@ -287,19 +352,19 @@ export const SpecialListFilterModal: React.FC<SpecialListFilterModalProps> = ({
         const start = new Date(rangeStart);
         const end = new Date(rangeEnd);
         if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) { alert('La plage de dates est invalide.'); return; }
-        onApply({ start, end }, { start: rangeStart, end: rangeEnd }, customTitle, selectedColumns.length > 0 ? selectedColumns : undefined);
+        onApply({ start, end }, { start: rangeStart, end: rangeEnd }, customTitle, selectedColumns.length > 0 ? selectedColumns : undefined, currentPermitOptions);
     };
 
     const handleApplyAll = () => {
         const s = toDateTimeLocal(parameters.shutdownStart);
         const e = toDateTimeLocal(parameters.shutdownEnd);
-        onApply(null, { start: s, end: e }, customTitle, selectedColumns.length > 0 ? selectedColumns : undefined);
+        onApply(null, { start: s, end: e }, customTitle, selectedColumns.length > 0 ? selectedColumns : undefined, currentPermitOptions);
     };
 
     const handleDownload = async () => {
         if (!rangeStart || !rangeEnd) { alert('Veuillez sélectionner une plage de dates valide.'); return; }
         setIsDownloading(true);
-        try { await onDownloadFiltered(filteredTasks, { start: rangeStart, end: rangeEnd }, customTitle, selectedColumns.length > 0 ? selectedColumns : undefined); }
+        try { await onDownloadFiltered(filteredTasks, { start: rangeStart, end: rangeEnd }, customTitle, selectedColumns.length > 0 ? selectedColumns : undefined, currentPermitOptions); }
         catch { alert('Une erreur est survenue pendant le téléchargement.'); }
         finally { setIsDownloading(false); }
     };
@@ -312,7 +377,7 @@ export const SpecialListFilterModal: React.FC<SpecialListFilterModalProps> = ({
     const toggleColumn = (key: string) =>
         setSelectedColumns(prev => prev.includes(key) ? prev.filter(c => c !== key) : [...prev, key]);
 
-    const columnOptions = listType ? COLUMN_OPTIONS[listType] || [] : [];
+    const columnOptions = dynamicPermitName ? COLUMN_OPTIONS.pth : (listType ? COLUMN_OPTIONS[listType] || [] : []);
 
     // Short subtitle
     const subtitle = listType === 'preparations' ? 'Gestion des Préparatifs'
@@ -465,6 +530,162 @@ export const SpecialListFilterModal: React.FC<SpecialListFilterModalProps> = ({
                                         </button>
                                     );
                                 })}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Permit-specific optional HSE sections (unchecked by default, fully customizable) */}
+                    {isPermit && (
+                        <div className="bg-white/[0.03] border border-white/[0.06] rounded-2xl p-5 space-y-4">
+                            <div className="flex items-center justify-between">
+                                <label className="text-[9px] font-black text-slate-500 uppercase tracking-[0.3em]">
+                                    Sections HSE optionnelles (PDF)
+                                </label>
+                                <span className="text-[9px] font-bold text-slate-600">Non incluses par défaut</span>
+                            </div>
+
+                            {/* 1. Safety Measures Banner */}
+                            <div className="rounded-xl border border-white/[0.06] bg-black/20 p-3.5 space-y-3">
+                                <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+                                    <div className="flex items-center gap-3">
+                                        <input
+                                            type="checkbox"
+                                            checked={includeSafetyBanner}
+                                            onChange={e => setIncludeSafetyBanner(e.target.checked)}
+                                            className="w-4 h-4 rounded accent-emerald-500 cursor-pointer"
+                                        />
+                                        <div>
+                                            <span className="text-xs font-bold text-slate-200 block">Inclure le bandeau « Mesures HSE »</span>
+                                            <span className="text-[10px] text-slate-500">Encadré de consignes de sécurité en haut du rapport</span>
+                                        </div>
+                                    </div>
+                                </label>
+
+                                {includeSafetyBanner && (
+                                    <div className="pt-2 border-t border-white/[0.05] space-y-2">
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-[9px] font-bold text-slate-500 uppercase tracking-widest">Texte des mesures</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    const def = getDefaultPermitSafetyNote(dynamicPermitName || String(listType || ''));
+                                                    setCustomSafetyNote(def);
+                                                    persistPermitHse(def, customChecklistItems);
+                                                }}
+                                                className="text-[9px] font-bold text-slate-500 hover:text-slate-300 uppercase tracking-wider"
+                                            >
+                                                Réinitialiser
+                                            </button>
+                                        </div>
+                                        <textarea
+                                            rows={2}
+                                            value={customSafetyNote}
+                                            onChange={e => {
+                                                setCustomSafetyNote(e.target.value);
+                                                persistPermitHse(e.target.value, customChecklistItems);
+                                            }}
+                                            placeholder="Saisissez vos consignes HSE personnalisées..."
+                                            className="w-full bg-black/40 border border-white/[0.08] rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-white/25 resize-y"
+                                        />
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* 2. HSE Validation Checklist */}
+                            <div className="rounded-xl border border-white/[0.06] bg-black/20 p-3.5 space-y-3">
+                                <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+                                    <div className="flex items-center gap-3">
+                                        <input
+                                            type="checkbox"
+                                            checked={includeChecklist}
+                                            onChange={e => setIncludeChecklist(e.target.checked)}
+                                            className="w-4 h-4 rounded accent-emerald-500 cursor-pointer"
+                                        />
+                                        <div>
+                                            <span className="text-xs font-bold text-slate-200 block">Inclure la « Checklist de Validation HSE »</span>
+                                            <span className="text-[10px] text-slate-500">Grille de points de contrôle à cocher avant exécution</span>
+                                        </div>
+                                    </div>
+                                </label>
+
+                                {includeChecklist && (
+                                    <div className="pt-2 border-t border-white/[0.05] space-y-2.5">
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-[9px] font-bold text-slate-500 uppercase tracking-widest">
+                                                Points de contrôle ({customChecklistItems.length})
+                                            </span>
+                                            <div className="flex items-center gap-3">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        const def = getDefaultPermitChecklistItems(dynamicPermitName || String(listType || ''));
+                                                        setCustomChecklistItems(def);
+                                                        persistPermitHse(customSafetyNote, def);
+                                                    }}
+                                                    className="text-[9px] font-bold text-slate-500 hover:text-slate-300 uppercase tracking-wider"
+                                                >
+                                                    Réinitialiser
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        const next = [...customChecklistItems, { cat: 'CONTRÔLE', item: '' }];
+                                                        setCustomChecklistItems(next);
+                                                        persistPermitHse(customSafetyNote, next);
+                                                    }}
+                                                    className="text-[9px] font-black uppercase tracking-wider px-2.5 py-1 rounded-lg border transition-all"
+                                                    style={{ color: palette.accent, borderColor: `${palette.accent}50`, background: `${palette.accent}15` }}
+                                                >
+                                                    + Ajouter un point
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        <div className="space-y-2 max-h-56 overflow-y-auto pr-1 tactical-scrollbar">
+                                            {customChecklistItems.map((chk, idx) => (
+                                                <div key={idx} className="flex items-center gap-2">
+                                                    <input
+                                                        type="text"
+                                                        value={chk.cat}
+                                                        onChange={e => {
+                                                            const next = customChecklistItems.map((c, i) => i === idx ? { ...c, cat: e.target.value } : c);
+                                                            setCustomChecklistItems(next);
+                                                            persistPermitHse(customSafetyNote, next);
+                                                        }}
+                                                        placeholder="Catégorie"
+                                                        className="w-32 shrink-0 bg-black/40 border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-[10px] font-bold uppercase text-slate-300 focus:outline-none focus:border-white/25"
+                                                    />
+                                                    <input
+                                                        type="text"
+                                                        value={chk.item}
+                                                        onChange={e => {
+                                                            const next = customChecklistItems.map((c, i) => i === idx ? { ...c, item: e.target.value } : c);
+                                                            setCustomChecklistItems(next);
+                                                            persistPermitHse(customSafetyNote, next);
+                                                        }}
+                                                        placeholder="Description du point de contrôle..."
+                                                        className="flex-1 bg-black/40 border border-white/[0.08] rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-white/25"
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            const next = customChecklistItems.filter((_, i) => i !== idx);
+                                                            setCustomChecklistItems(next);
+                                                            persistPermitHse(customSafetyNote, next);
+                                                        }}
+                                                        title="Supprimer"
+                                                        className="w-7 h-7 shrink-0 rounded-lg bg-white/[0.04] hover:bg-red-500/20 text-slate-500 hover:text-red-400 flex items-center justify-center transition-all text-xs font-bold"
+                                                    >
+                                                        ✕
+                                                    </button>
+                                                </div>
+                                            ))}
+                                            {customChecklistItems.length === 0 && (
+                                                <p className="text-[10px] text-slate-600 italic text-center py-2">Aucun point — cliquez sur « + Ajouter un point ».</p>
+                                            )}
+                                        </div>
+                                    </div>
+                                )}
                             </div>
                         </div>
                     )}

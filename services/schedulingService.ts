@@ -78,115 +78,117 @@ const costHubLookup = (costHubMap: Map<string, CostHubEntry>, company: string, p
 };
 
 /**
- * Compute all cost fields for a task given the supporting domain records and the Cost Hub.
+ * Compute all cost fields for a task using direct pricing:
+ * - DATA: (Quantité × Prix U) + Additional Cost
+ * - Scaffolding: sum of (QT × Prix U) + Additional Cost
+ * - Handling: sum of (QT × Prix U) + Additional Cost
+ * - PDR: sum of (qty × priceU)
+ * - Grand Total (per OT): DATA + Scaffolding + Handling + PDR
  */
 export const computeTaskCosts = (
     task: SchedulingTaskData,
-    costHubMap: Map<string, CostHubEntry>
+    costHubMap?: Map<string, CostHubEntry>
 ): void => {
-    // Check if task has multiple subcontractors (e.g. Extra Tasks or Add Task Modal)
+    // 1. Task (DATA) direct cost — strict: (Quantité × Prix U) + Additional Cost
     if (task.subcontractors && task.subcontractors.length > 0) {
-        let totalMOHHCost = 0;
-        let totalPrestationCost = 0;
-        
+        let totalSubCost = 0;
         task.subcontractors.forEach(sub => {
-            const entry = costHubLookup(costHubMap, sub.company, sub.posteNumber);
-            const pU = entry?.priceU || 0;
-            const cType = String(entry?.costType || '').toUpperCase().trim() || sub.costType || 'HH';
-            sub.costType = cType as 'HH' | 'QT';
-            
+            const entry = costHubMap ? costHubLookup(costHubMap, sub.company, sub.posteNumber) : undefined;
+            const pU = (sub as any).priceU ?? entry?.priceU ?? 0;
             const baseQ = sub.qty || 0;
             const subCost = (baseQ * pU) + (sub.additionalCost || 0);
             sub.totalPrice = subCost;
-
-            if (cType === 'HH') {
-                totalMOHHCost += subCost;
-            } else {
-                totalPrestationCost += subCost;
-            }
+            totalSubCost += subCost;
         });
-
-        task['MO_HH_COST'] = totalMOHHCost;
-        task['PRESTATION_COST'] = totalPrestationCost;
-        task['TASK_COST'] = totalMOHHCost + totalPrestationCost;
-        task['COST_TYPE'] = 'MULTI'; // Mark as multi-subcontractor
+        task['TASK_COST'] = totalSubCost;
+        task['MO_HH_COST'] = totalSubCost;
+        task['PRESTATION_COST'] = 0;
+        task['COST_TYPE'] = 'MULTI';
     } else {
-        const company = String(task.COMPANY || '').trim();
-        const posteNumber = task['POSTE NUMBER'] ?? '';
         const qty = parseLocaleNumber(task.QT);
-        const hh = parseLocaleNumber(task['Heures-Homme']);
+        const directPriceU = parseLocaleNumber(task['Prix U']);
         const additionalCost = parseLocaleNumber(task['Additional Cost']);
 
-        // Look up the Cost Hub entry for this task
-        const hubEntry = costHubLookup(costHubMap, company, posteNumber);
-        const priceU = hubEntry?.priceU || parseLocaleNumber(task['PRICE FOR HH']) || parseLocaleNumber(task['MANUAL PRICE']) || 0;
-        const costType = String(hubEntry?.costType || '').toUpperCase().trim();
-        task['POSTE DESCRIPTION'] = hubEntry?.posteDescription ?? String(task['POSTE DESCRIPTION'] || '');
-        
-        // Infer cost type if missing from Cost Hub
-        let finalCostType = costType;
-        if (!finalCostType) {
-            if (hh > 0 && qty === 0) finalCostType = 'HH';
-            else finalCostType = 'QT';
+        let taskCost = 0;
+        if (directPriceU > 0 || qty > 0 || additionalCost > 0) {
+            // Strict Option A: (Quantité × Prix U) + Additional Cost
+            taskCost = (qty * directPriceU) + additionalCost;
+        } else if (costHubMap && costHubMap.size > 0 && task['POSTE NUMBER']) {
+            // Backward compatibility fallback for old saved projects using Cost Hub
+            const hubEntry = costHubLookup(costHubMap, String(task.COMPANY || '').trim(), task['POSTE NUMBER'] ?? '');
+            const hubPriceU = hubEntry?.priceU || 0;
+            const isHH = String(hubEntry?.costType || '').toUpperCase().trim() === 'HH';
+            taskCost = ((isHH ? parseLocaleNumber(task['Heures-Homme']) : qty) * hubPriceU) + additionalCost;
+        } else if (parseLocaleNumber(task['MANUAL PRICE']) > 0) {
+            taskCost = parseLocaleNumber(task['MANUAL PRICE']);
+        } else if (parseLocaleNumber(task['TASK_COST']) > 0) {
+            taskCost = parseLocaleNumber(task['TASK_COST']);
         }
-        // Store cost type on task for display in CostControlPage
-        task['COST_TYPE'] = finalCostType;
 
-        // Task M.O cost: if Cost Type = 'HH' → use Heures-Homme × Price U, else QT × Price U
-        const baseQuantity = finalCostType === 'HH' ? hh : qty;
-        const taskCost = (baseQuantity * priceU) + additionalCost;
         task['TASK_COST'] = taskCost;
-
-        // Phase 6: Granular separation
-        if (finalCostType === 'HH') {
-            task['MO_HH_COST'] = taskCost;
-            task['PRESTATION_COST'] = 0;
-        } else {
-            task['MO_HH_COST'] = 0;
-            task['PRESTATION_COST'] = taskCost;
-        }
+        task['MO_HH_COST'] = taskCost;
+        task['PRESTATION_COST'] = 0;
+        task['COST_TYPE'] = 'DIRECT';
     }
 
-    // Scaffolding cost — calculated strictly from Cost Hub or fallback to manual price
+    // 2. Scaffolding cost — direct (QT × Prix U) + Additional Cost
     let scaffoldingCost = 0;
     if (task.isLeadTaskForOT !== false) {
         (task.scaffoldingRecords || []).forEach(sr => {
-            const sEntry = costHubLookup(costHubMap, sr.company, sr.posteNumber);
-            const sPriceU = sEntry?.priceU ?? 0;
-            const sTotal = sr.QT * sPriceU;
+            const sQty = parseLocaleNumber(sr.QT);
+            const sPriceU = parseLocaleNumber(sr.priceU);
+            const sAdd = parseLocaleNumber(sr.additionalCost);
+            let sTotal = 0;
+            if (sPriceU > 0 || sAdd > 0) {
+                sTotal = (sQty * sPriceU) + sAdd;
+            } else if (sr.totalPrice && sr.totalPrice > 0) {
+                sTotal = sr.totalPrice; // backward compat for old saved projects
+            } else if (costHubMap && sr.posteNumber) {
+                const sEntry = costHubLookup(costHubMap, sr.company, sr.posteNumber);
+                sTotal = sQty * (sEntry?.priceU ?? 0);
+            }
             sr.totalPrice = sTotal;
             scaffoldingCost += sTotal;
         });
-        if (scaffoldingCost === 0) {
-            scaffoldingCost = task['Scaffolding manual Price'] || 0;
+        if (scaffoldingCost === 0 && task['Scaffolding manual Price']) {
+            scaffoldingCost = task['Scaffolding manual Price'];
         }
     }
     task['SCAFFOLDING_COST'] = scaffoldingCost;
 
-    // Handling cost — calculated strictly from Cost Hub + Additional Cost or fallback to manual price
+    // 3. Handling cost — direct (QT × Prix U) + Additional Cost
     let handlingCost = 0;
     if (task.isLeadTaskForOT !== false) {
         (task.handlingRecords || []).forEach(hr => {
-            const hEntry = costHubLookup(costHubMap, hr.company, hr.posteNumber);
-            const hPriceU = hEntry?.priceU ?? 0;
-            const hTotal = (hr.hours * hPriceU) + hr.additionalCost;
+            const hQty = parseLocaleNumber(hr.QT ?? hr.hours);
+            const hPriceU = parseLocaleNumber(hr.priceU);
+            const hAdd = parseLocaleNumber(hr.additionalCost);
+            let hTotal = 0;
+            if (hPriceU > 0 || hAdd > 0) {
+                hTotal = (hQty * hPriceU) + hAdd;
+            } else if (hr.totalPrice && hr.totalPrice > 0) {
+                hTotal = hr.totalPrice; // backward compat for old saved projects
+            } else if (costHubMap && hr.posteNumber) {
+                const hEntry = costHubLookup(costHubMap, hr.company, hr.posteNumber);
+                hTotal = (hQty * (hEntry?.priceU ?? 0)) + hAdd;
+            }
             hr.totalPrice = hTotal;
             handlingCost += hTotal;
         });
-        if (handlingCost === 0) {
-            handlingCost = task['Handling manual Price'] || 0;
+        if (handlingCost === 0 && task['Handling manual Price']) {
+            handlingCost = task['Handling manual Price'];
         }
     }
     task['HANDLING_COST'] = handlingCost;
 
-    // PDR cost
+    // 4. PDR cost
     let pdrCost = 0;
     if (task.isLeadTaskForOT !== false) {
-        pdrCost = (task.pdrItems || []).reduce((sum, p) => sum + (p.totalPrice ?? 0), 0);
+        pdrCost = (task.pdrItems || []).reduce((sum, p) => sum + (p.totalPrice ?? ((p.qty || 0) * (p.priceU || 0))), 0);
     }
     task['PDR COST'] = pdrCost;
 
-    // Grand Total = Task M.O + Scaffolding + Handling + PDR
+    // Grand Total = DATA + Scaffolding + Handling + PDR
     task['TOTAL_COST'] = (task['TASK_COST'] || 0) + scaffoldingCost + handlingCost + pdrCost;
     task['TOTAL TASK COST'] = task['TOTAL_COST'];
 };
@@ -224,6 +226,28 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
 
                 // --- STEP 1: PARSE ALL READINESS DATA (PDR, Consommables, Interchangeables) ---
                 let parsedPdrItems: any[] = [];
+                const canonicalStatusMap = new Map<string, string>();
+                const canonicalTypeMap = new Map<string, string>();
+                const canonicalUniteMap = new Map<string, string>();
+
+                const normalizeLabel = (raw: any, fallback: string, map: Map<string, string>): string => {
+                    const cleaned = String(raw ?? '').trim().replace(/\s+/g, ' ');
+                    if (!cleaned) return fallback;
+                    const key = cleaned.toLowerCase();
+                    if (!map.has(key)) map.set(key, cleaned);
+                    return map.get(key)!;
+                };
+
+                const findColVal = (row: any, candidates: string[]) => {
+                    const keys = Object.keys(row);
+                    for (const cand of candidates) {
+                        const found = keys.find(k => k.trim().toLowerCase() === cand);
+                        if (found !== undefined && row[found] !== null && row[found] !== undefined && String(row[found]).trim() !== '') {
+                            return row[found];
+                        }
+                    }
+                    return null;
+                };
 
                 // Helper to parse a readiness sheet
                 const parseReadinessSheet = (sheetName: string, defaultType: string) => {
@@ -233,16 +257,8 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                         const qty = parseLocaleNumber(row['QUANTITE'] || row['QTY'] || row['Qty'] || row['Quantity']);
                         const priceU = parseLocaleNumber(row['PRIX UNITAIRE'] || row['PRICE U'] || row['Price Per Unite'] || row['Price U']);
 
-                        let rawStatus = row['statut'] || row['STATUT'] || row['Statut'] || row['STATUT LOGISTIQUE'] || row['Status'] || row['status'] || 'Awaiting Process';
-                        let status: 'Awaiting Process' | 'Active Tenders' | 'Inventory Assets' = 'Awaiting Process';
-                        const statusStr = String(rawStatus).trim().toLowerCase();
-                        if (statusStr.includes('inventory') || statusStr.includes('assets') || statusStr.includes('stock')) {
-                            status = 'Inventory Assets';
-                        } else if (statusStr.includes('awaiting') || statusStr.includes('codif')) {
-                            status = 'Awaiting Process';
-                        } else if (statusStr.includes('tender') || statusStr.includes('active') || statusStr.includes('process')) {
-                            status = 'Active Tenders';
-                        }
+                        const rawStatus = findColVal(row, ['statut logistique', 'statut', 'status', 'logistics status', 'statut procurement']);
+                        const status = normalizeLabel(rawStatus, 'Awaiting Process', canonicalStatusMap);
 
                         let readiness = -1;
                         const rawReadiness = String(row['READINESS'] || row['Readiness'] || row['readiness'] || '').toUpperCase();
@@ -253,12 +269,15 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                         const rawCriticity = criticityKey ? row[criticityKey] : null;
                         const criticity = rawCriticity !== null && rawCriticity !== undefined ? (Number(rawCriticity) === 1 ? 1 : 0) : 0;
 
+                        const rawUnite = findColVal(row, ['unite', 'unité', 'unit']);
+                        const rawType = findColVal(row, ['type', 'catégorie', 'categorie', 'category']);
+
                         return {
                             id: `${defaultType.toLowerCase()}-${idx}-${Date.now()}`,
                             OT: String(row['OT REFERENCE'] || row['OT'] || row['ot'] || ''),
                             sparePart: String(row['DESIGNATION'] || row['SPARE PART'] || row['Spare Part'] || row['spare part'] || row['ARTICLE'] || ''),
-                            unite: String(row['UNITE'] || row['Unite'] || row['unite'] || ''),
-                            type: String(row['TYPE'] || row['Type'] || row['type'] || defaultType).trim(),
+                            unite: normalizeLabel(rawUnite, '', canonicalUniteMap),
+                            type: normalizeLabel(rawType, defaultType, canonicalTypeMap),
                             qty: qty,
                             priceU: priceU,
                             totalPrice: qty * priceU,
@@ -349,7 +368,7 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                     }).filter((e: CostHubEntry) => e.company !== '');
                 }
 
-                // (c) Scaffolding sheet
+                // (c) Scaffolding sheet — direct pricing: OT | Company | Scaffolding Readiness | Unite | QT | Prix U | Additional Cost | Comment
                 let parsedScaffoldingRecords: ScaffoldingRecord[] = [];
                 const scaffSheetName = workbook.SheetNames.find((n: string) =>
                     n.replace(/\s+/g, '').toUpperCase().includes('SCAFFOLDING') ||
@@ -364,20 +383,31 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                         for (const key of keys) { const v = norm[key.toLowerCase()]; if (v !== null && v !== undefined) return v; }
                         return null;
                     };
-                    parsedScaffoldingRecords = rawScaff.map((row: any): ScaffoldingRecord => ({
-                        OT: String(scaffGetVal(row, 'ot', 'o t', 'order', 'order number', 'numero ot', 'n°ot') ?? '').trim(),
-                        company: String(scaffGetVal(row, 'company', 'societe', 'société', 'entreprise', 'contractor') ?? '').trim(),
-                        readiness: parseBooleanLike(scaffGetVal(row, 'scaffolding readiness', 'readiness', 'pret', 'prêt', 'ready', 'statut') ?? 0),
-                        posteNumber: scaffGetVal(row, 'poste number', 'poste num', 'numero poste', 'poste', 'post number', 'post no') ?? '',
-                        posteDescription: String(scaffGetVal(row, 'poste description', 'description', 'designation', 'désignation', 'libelle') ?? '').trim() || undefined,
-                        QT: parseLocaleNumber(scaffGetVal(row, 'qt', 'qty', 'quantity', 'quantite', 'quantité', 'qte') ?? 0),
-                        totalPrice: parseLocaleNumber(scaffGetVal(row, 'total price', 'prix total', 'montant', 'total') ?? 0) || undefined,
-                        comment: String(scaffGetVal(row, 'comment', 'commentaire', 'observation', 'remarks', 'note') ?? '').trim() || undefined,
-                    })).filter((r: ScaffoldingRecord) => r.OT !== '');
+                    parsedScaffoldingRecords = rawScaff.map((row: any): ScaffoldingRecord => {
+                        const qt = parseLocaleNumber(scaffGetVal(row, 'qt', 'qty', 'quantity', 'quantite', 'quantité', 'qte') ?? 0);
+                        const priceU = parseLocaleNumber(scaffGetVal(row, 'prix u', 'price u', 'prix unitaire', 'unit price', 'pu') ?? 0);
+                        const additionalCost = parseLocaleNumber(scaffGetVal(row, 'additional cost', 'cout additionnel', 'coût additionnel', 'extra cost') ?? 0);
+                        const explicitTotal = parseLocaleNumber(scaffGetVal(row, 'total price', 'prix total', 'montant', 'total') ?? 0);
+                        const totalPrice = (priceU > 0 || additionalCost > 0) ? (qt * priceU) + additionalCost : (explicitTotal || 0);
+                        return {
+                            OT: String(scaffGetVal(row, 'ot', 'o t', 'order', 'order number', 'numero ot', 'n°ot') ?? '').trim(),
+                            company: String(scaffGetVal(row, 'company', 'societe', 'société', 'entreprise', 'contractor') ?? '').trim(),
+                            readiness: parseBooleanLike(scaffGetVal(row, 'scaffolding readiness', 'readiness', 'pret', 'prêt', 'ready', 'statut') ?? 0),
+                            unite: String(scaffGetVal(row, 'unite', 'unité', 'unit') ?? '').trim(),
+                            posteNumber: scaffGetVal(row, 'poste number', 'poste num', 'numero poste', 'poste', 'post number', 'post no') ?? '',
+                            posteDescription: String(scaffGetVal(row, 'poste description', 'description', 'designation', 'désignation', 'libelle') ?? '').trim() || undefined,
+                            QT: qt,
+                            priceU,
+                            additionalCost,
+                            totalPrice,
+                            comment: String(scaffGetVal(row, 'comment', 'commentaire', 'observation', 'remarks', 'note') ?? '').trim() || undefined,
+                        };
+                    }).filter((r: ScaffoldingRecord) => r.OT !== '');
                 }
 
-                // (d) Handling sheet
+                // (d) Handling sheet — direct pricing + custom Handling type: OT | Company | Handling type | Handling Readiness | Unite | QT | Prix U | Additional Cost | Comment
                 let parsedHandlingRecords: HandlingRecord[] = [];
+                const canonicalHandlingTypeMap = new Map<string, string>();
                 const handlingSheetName = workbook.SheetNames.find((n: string) =>
                     n.toUpperCase().includes('HANDLING') || n.toUpperCase().includes('MANUTENTION')
                 );
@@ -389,22 +419,36 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                         for (const key of keys) { const v = norm[key.toLowerCase()]; if (v !== null && v !== undefined) return v; }
                         return null;
                     };
-                    parsedHandlingRecords = rawHandling.map((row: any): HandlingRecord => ({
-                        OT: String(handGetVal(row, 'ot', 'o t', 'order', 'order number', 'numero ot', 'n°ot') ?? '').trim(),
-                        company: String(handGetVal(row, 'company', 'societe', 'société', 'entreprise', 'contractor') ?? '').trim(),
-                        handlingType: String(handGetVal(row, 'handling type', 'handling', 'type manutention', 'type', 'type de manutention') ?? '').trim(),
-                        readiness: parseBooleanLike(handGetVal(row, 'handling readiness', 'readiness', 'pret', 'prêt', 'ready', 'statut') ?? 0),
-                        posteNumber: handGetVal(row, 'poste number', 'poste num', 'numero poste', 'poste', 'post number', 'post no') ?? '',
-                        posteDescription: String(handGetVal(row, 'poste description', 'description', 'designation', 'désignation', 'libelle') ?? '').trim() || undefined,
-                        hours: parseLocaleNumber(handGetVal(row, 'hours', 'heures', 'duree', 'durée', 'h', 'hh') ?? 0),
-                        additionalCost: parseLocaleNumber(handGetVal(row, 'additional cost', 'cout additionnel', 'coût additionnel', 'cout supp', 'extra cost') ?? 0),
-                        totalPrice: parseLocaleNumber(handGetVal(row, 'total price', 'prix total', 'montant', 'total') ?? 0) || undefined,
-                        comment: String(handGetVal(row, 'comment', 'commentaire', 'observation', 'remarks', 'note') ?? '').trim() || undefined,
-                    })).filter((r: HandlingRecord) => r.OT !== '');
+                    parsedHandlingRecords = rawHandling.map((row: any): HandlingRecord => {
+                        const rawType = String(handGetVal(row, 'handling type', 'handling', 'type manutention', 'type', 'type de manutention', 'engin') ?? '').trim().replace(/\s+/g, ' ');
+                        const typeKey = rawType.toLowerCase();
+                        if (rawType && !canonicalHandlingTypeMap.has(typeKey)) canonicalHandlingTypeMap.set(typeKey, rawType);
+                        const qt = parseLocaleNumber(handGetVal(row, 'qt', 'qty', 'quantity', 'quantite', 'quantité', 'qte', 'hours', 'heures', 'duree', 'durée', 'h', 'hh') ?? 0);
+                        const priceU = parseLocaleNumber(handGetVal(row, 'prix u', 'price u', 'prix unitaire', 'unit price', 'pu') ?? 0);
+                        const additionalCost = parseLocaleNumber(handGetVal(row, 'additional cost', 'cout additionnel', 'coût additionnel', 'cout supp', 'extra cost') ?? 0);
+                        const explicitTotal = parseLocaleNumber(handGetVal(row, 'total price', 'prix total', 'montant', 'total') ?? 0);
+                        const totalPrice = (priceU > 0 || additionalCost > 0) ? (qt * priceU) + additionalCost : (explicitTotal || 0);
+                        return {
+                            OT: String(handGetVal(row, 'ot', 'o t', 'order', 'order number', 'numero ot', 'n°ot') ?? '').trim(),
+                            company: String(handGetVal(row, 'company', 'societe', 'société', 'entreprise', 'contractor') ?? '').trim(),
+                            handlingType: rawType ? canonicalHandlingTypeMap.get(typeKey)! : '',
+                            readiness: parseBooleanLike(handGetVal(row, 'handling readiness', 'readiness', 'pret', 'prêt', 'ready', 'statut') ?? 0),
+                            unite: String(handGetVal(row, 'unite', 'unité', 'unit') ?? '').trim(),
+                            posteNumber: handGetVal(row, 'poste number', 'poste num', 'numero poste', 'poste', 'post number', 'post no') ?? '',
+                            posteDescription: String(handGetVal(row, 'poste description', 'description', 'designation', 'désignation', 'libelle') ?? '').trim() || undefined,
+                            QT: qt,
+                            hours: qt,
+                            priceU,
+                            additionalCost,
+                            totalPrice,
+                            comment: String(handGetVal(row, 'comment', 'commentaire', 'observation', 'remarks', 'note') ?? '').trim() || undefined,
+                        };
+                    }).filter((r: HandlingRecord) => r.OT !== '');
                 }
 
-                // (e) Permit Hub sheet
+                // (e) Permit Hub sheet (100% flexible permit names, normalized for case/whitespace duplicates)
                 let parsedPermitRecords: PermitRecord[] = [];
+                const canonicalPermitMap = new Map<string, string>();
                 const permitSheetName = workbook.SheetNames.find((n: string) =>
                     n.replace(/\s+/g, '').toUpperCase().includes('PERMITHUB') ||
                     n.replace(/\s+/g, '').toUpperCase().includes('PERMIT')
@@ -417,11 +461,16 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                         for (const key of keys) { const v = norm[key.toLowerCase()]; if (v !== null && v !== undefined) return v; }
                         return null;
                     };
-                    parsedPermitRecords = rawPermits.map((row: any): PermitRecord => ({
-                        OT: String(permitGetVal(row, 'ot', 'o t', 'order', 'order number', 'numero ot', 'n°ot') ?? '').trim(),
-                        permitName: String(permitGetVal(row, 'permit types', 'permit type', 'permit name', 'permit', 'type permis', 'permis', 'type de permis', 'designation') ?? '').trim(),
-                        readiness: parseBooleanLike(permitGetVal(row, 'readiness', 'pret', 'prêt', 'ready', 'statut') ?? 0),
-                    })).filter((r: PermitRecord) => r.OT !== '' && r.permitName !== '');
+                    parsedPermitRecords = rawPermits.map((row: any): PermitRecord => {
+                        const rawName = String(permitGetVal(row, 'permit types', 'permit type', 'permit name', 'permit', 'type permis', 'permis', 'type de permis', 'designation') ?? '').trim().replace(/\s+/g, ' ');
+                        const key = rawName.toLowerCase();
+                        if (rawName && !canonicalPermitMap.has(key)) canonicalPermitMap.set(key, rawName);
+                        return {
+                            OT: String(permitGetVal(row, 'ot', 'o t', 'order', 'order number', 'numero ot', 'n°ot') ?? '').trim(),
+                            permitName: rawName ? canonicalPermitMap.get(key)! : '',
+                            readiness: parseBooleanLike(permitGetVal(row, 'readiness', 'pret', 'prêt', 'ready', 'statut') ?? 0),
+                        };
+                    }).filter((r: PermitRecord) => r.OT !== '' && r.permitName !== '');
                 }
 
                 // (f) SIMOPS sheet
@@ -651,9 +700,14 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                             "Scaffolding manual Price": parseLocaleNumber(row["Scaffolding manual Price"]),
                             "Handling manual Price": parseLocaleNumber(row["Handling manual Price"]),
                             "PRICE FOR HH": parseLocaleNumber(row["PRICE FOR HH"]),
-                            // ── Cost Hub lookup keys ────────────────────────────────
+                            // ── Direct pricing & location fields ────────────────────
+                            Unite: String(row['Unite'] ?? row['Unité'] ?? row['UNITE'] ?? '').trim(),
                             "POSTE NUMBER": row['Poste Number'] ?? row['posteNumber'] ?? row['POSTE NUMBER'] ?? row['Poste number'] ?? '',
                             QT: parseLocaleNumber(row['Quantité'] ?? row['Quantite'] ?? row['QT'] ?? row['Qt'] ?? 0),
+                            "Prix U": parseLocaleNumber(row['Prix U'] ?? row['Price U'] ?? row['PRIX U'] ?? 0),
+                            "Additional Cost": parseLocaleNumber(row['Additional Cost'] ?? row['ADDITIONAL COST'] ?? 0),
+                            Latitude: row['Latitude'] != null && row['Latitude'] !== '' ? parseLocaleNumber(row['Latitude']) : null,
+                            Longitude: row['Longitude'] != null && row['Longitude'] !== '' ? parseLocaleNumber(row['Longitude']) : null,
                         };
 
                         // Link all domain records by OT
@@ -864,9 +918,11 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                     { prop: 'MANUAL PRICE', names: ['manual price', 'prix manuel'], required: false },
                     { prop: 'Scaffolding manual Price', names: ['scaffolding manual price', 'prix manuel echafaudage'], required: false },
                     { prop: 'Handling manual Price', names: ['handling manual price', 'prix manuel manutention'], required: false },
-                    // New multi-sheet columns
+                    // Direct pricing & location columns
+                    { prop: 'Unite', names: ['unite', 'unité', 'unit'], required: false },
                     { prop: 'POSTE NUMBER', names: ['poste number', 'poste num', 'poste no', 'numero poste'], required: false },
-                    { prop: 'QT', names: ['qt', 'quantity', 'quantite', 'quantité'], required: false },
+                    { prop: 'QT', names: ['quantité', 'quantite', 'qt', 'qty', 'quantity'], required: false },
+                    { prop: 'Prix U', names: ['prix u', 'price u', 'prix unitaire', 'unit price', 'pu'], required: false },
                     { prop: 'Additional Cost', names: ['additional cost', 'cout additionnel', 'coût additionnel', 'cout supplementaire'], required: false },
                     { prop: 'POSTE DESCRIPTION', names: ['poste description', 'description poste'], required: false },
                     { prop: 'Latitude', names: ['latitude', 'lat'], required: false },
@@ -960,12 +1016,14 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                         isKeyEvent: false,
                         ZONE: mappings['ZONE'] ? String(row[mappings['ZONE']] || '').trim() : '',
                         COMPANY: mappings['COMPANY'] ? String(row[mappings['COMPANY']] || '').trim() : '',
+                        Unite: mappings['Unite'] ? String(row[mappings['Unite']] || '').trim() : '',
                         "PRICE FOR HH": mappings['PRICE FOR HH'] ? parseLocaleNumber(row[mappings['PRICE FOR HH']]) : 0,
                         "MANUAL PRICE": mappings['MANUAL PRICE'] ? parseLocaleNumber(row[mappings['MANUAL PRICE']]) : 0,
                         "Scaffolding manual Price": mappings['Scaffolding manual Price'] ? parseLocaleNumber(row[mappings['Scaffolding manual Price']]) : 0,
                         "Handling manual Price": mappings['Handling manual Price'] ? parseLocaleNumber(row[mappings['Handling manual Price']]) : 0,
                         "POSTE NUMBER": mappings['POSTE NUMBER'] ? (row[mappings['POSTE NUMBER']] ?? '') : '',
                         QT: mappings['QT'] ? parseLocaleNumber(row[mappings['QT']]) : 0,
+                        "Prix U": mappings['Prix U'] ? parseLocaleNumber(row[mappings['Prix U']]) : 0,
                         "Additional Cost": mappings['Additional Cost'] ? parseLocaleNumber(row[mappings['Additional Cost']]) : 0,
                         "POSTE DESCRIPTION": mappings['POSTE DESCRIPTION'] ? String(row[mappings['POSTE DESCRIPTION']] || '').trim() : '',
                         Latitude: mappings['Latitude'] ? parseLocaleNumber(row[mappings['Latitude']]) : null,
@@ -1212,8 +1270,15 @@ export const calculateSchedule = (tasks: SchedulingTaskData[], params: AppParame
             maintenanceType: task['Type de Maintenance'],
             multiDisciplineId: task.multiDisciplineId,
             pdrItems: task.pdrItems || [],
+            permitRecords: task.permitRecords || [],
             ZONE: task.ZONE,
             COMPANY: task.COMPANY,
+            Unite: task.Unite || '',
+            QT: task.QT ?? 0,
+            'Prix U': task['Prix U'] ?? 0,
+            'Additional Cost': task['Additional Cost'] ?? 0,
+            Latitude: task.Latitude ?? null,
+            Longitude: task.Longitude ?? null,
             // ── Persist computed cost fields so they survive save/restore ──
             'TOTAL_COST': task['TOTAL_COST'] ?? 0,
             'MO_HH_COST': task['MO_HH_COST'] ?? 0,
@@ -1222,10 +1287,9 @@ export const calculateSchedule = (tasks: SchedulingTaskData[], params: AppParame
             'COST_TYPE': task['COST_TYPE'] ?? '',
             'SCAFFOLDING_COST': task['SCAFFOLDING_COST'] ?? 0,
             'HANDLING_COST': task['HANDLING_COST'] ?? 0,
+            'PDR COST': task['PDR COST'] ?? 0,
             'POSTE NUMBER': task['POSTE NUMBER'] ?? '',
             'POSTE DESCRIPTION': task['POSTE DESCRIPTION'] ?? '',
-            QT: task.QT ?? 0,
-            'Additional Cost': task['Additional Cost'] ?? 0,
             subcontractors: task.subcontractors || [],
             isLeadTaskForOT: task.isLeadTaskForOT,
         };
@@ -1247,12 +1311,12 @@ export const calculateSchedule = (tasks: SchedulingTaskData[], params: AppParame
             hhPrice = task["PRICE FOR HH"] || 0;
         }
 
-        const pdrCost = task.pdrItems?.reduce((sum, pdr) => sum + (pdr.totalPrice || 0), 0) || 0;
+        const pdrCost = task["PDR COST"] ?? (task.isLeadTaskForOT !== false ? (task.pdrItems?.reduce((sum, pdr) => sum + (pdr.totalPrice || 0), 0) || 0) : 0);
         const manualPrice = task["MANUAL PRICE"] || 0;
         const scaffoldingManualPrice = task["Scaffolding manual Price"] || 0;
         const handlingManualPrice = task["Handling manual Price"] || 0;
 
-        const totalTaskCost = pdrCost + hhPrice + manualPrice + scaffoldingManualPrice + handlingManualPrice;
+        const totalTaskCost = task["TOTAL_COST"] ?? (pdrCost + hhPrice + manualPrice + scaffoldingManualPrice + handlingManualPrice);
 
         return {
             ...task,

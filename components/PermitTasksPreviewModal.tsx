@@ -29,6 +29,9 @@ const resolveAccent = (iconColorClass: string): { hex: string; rgb: string } => 
     if (iconColorClass.includes('blue') || iconColorClass.includes('sky')) return { hex: '#3b82f6', rgb: '59,130,246' };
     if (iconColorClass.includes('emerald') || iconColorClass.includes('green')) return { hex: '#10b981', rgb: '16,185,129' };
     if (iconColorClass.includes('cyan')) return { hex: '#06b6d4', rgb: '6,182,212' };
+    if (iconColorClass.includes('pink')) return { hex: '#ec4899', rgb: '236,72,153' };
+    if (iconColorClass.includes('indigo')) return { hex: '#6366f1', rgb: '99,102,241' };
+    if (iconColorClass.includes('teal')) return { hex: '#14b8a6', rgb: '20,184,166' };
     return { hex: '#94a3b8', rgb: '148,163,184' };
 };
 

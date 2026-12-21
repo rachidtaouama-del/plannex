@@ -13,6 +13,7 @@ interface PdrItemModalProps {
 export const PdrItemModal: React.FC<PdrItemModalProps> = ({ isOpen, onClose, onSave, item, ot }) => {
     const [formData, setFormData] = useState<Partial<PDRItem>>({
         sparePart: '',
+        type: '',
         unite: 'U',
         qty: 1,
         priceU: 0,
@@ -49,14 +50,15 @@ export const PdrItemModal: React.FC<PdrItemModalProps> = ({ isOpen, onClose, onS
             id: formData.id || crypto.randomUUID(),
             OT: ot || formData.OT || 'NA',
             sparePart: formData.sparePart!,
-            unite: formData.unite || 'U',
+            type: (formData.type || '').trim(),
+            unite: (formData.unite || 'U').trim(),
             qty: formData.qty || 1,
             priceU: formData.priceU || 0,
             totalPrice: formData.totalPrice || 0,
             readiness: formData.readiness || 0,
             dueDate: formData.dueDate || null,
             comment: formData.comment || '',
-            status: (formData.status as any) || 'Awaiting Process'
+            status: (formData.status || '').trim() || 'Awaiting Process'
         } as PDRItem);
     };
 
@@ -110,18 +112,15 @@ export const PdrItemModal: React.FC<PdrItemModalProps> = ({ isOpen, onClose, onS
 
                         <div className="grid grid-cols-2 gap-6">
                             <div className="group">
-                                <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 ml-1 group-focus-within:text-amber-400 transition-colors">Statut Procurement</label>
-                                <select
-                                    value={formData.status}
-                                    onChange={e => handleChange('status', e.target.value)}
-                                    className={`w-full bg-slate-950 border border-white/10 rounded-2xl px-5 py-4 text-xs font-black uppercase tracking-widest focus:outline-none cursor-pointer transition-all ${formData.status === 'Inventory Assets' ? 'text-emerald-400' :
-                                        formData.status === 'Active Tenders' ? 'text-blue-400' : 'text-amber-500'
-                                        }`}
-                                >
-                                    <option value="Awaiting Process">Awaiting Process</option>
-                                    <option value="Active Tenders">Active Tenders</option>
-                                    <option value="Inventory Assets">Inventory Assets</option>
-                                </select>
+                                <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 ml-1 group-focus-within:text-amber-400 transition-colors">Type / Catégorie</label>
+                                <input
+                                    type="text"
+                                    list="pdr-types"
+                                    value={formData.type || ''}
+                                    onChange={e => handleChange('type', e.target.value)}
+                                    placeholder="Ex: PDR, Consommable, Mécanique..."
+                                    className="w-full bg-slate-950 border border-white/10 rounded-2xl px-5 py-4 text-xs font-black uppercase tracking-widest text-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-500/20 transition-all placeholder:text-slate-700"
+                                />
                             </div>
                             <div className="group">
                                 <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 ml-1 group-focus-within:text-amber-400 transition-colors">Readiness Control</label>
@@ -210,15 +209,14 @@ export const PdrItemModal: React.FC<PdrItemModalProps> = ({ isOpen, onClose, onS
                             </div>
                             <div className="group">
                                 <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 ml-1">Statut Logistique</label>
-                                <select
-                                    value={formData.status || 'Awaiting Process'}
+                                <input
+                                    type="text"
+                                    list="pdr-statuses"
+                                    value={formData.status || ''}
                                     onChange={e => handleChange('status', e.target.value)}
-                                    className="w-full bg-slate-950 border border-white/10 rounded-xl px-6 py-3.5 text-white text-[10px] font-black uppercase focus:outline-none focus:ring-2 focus:ring-amber-500/20 appearance-none cursor-pointer"
-                                >
-                                    <option value="Awaiting Process">Awaiting Process</option>
-                                    <option value="Active Tenders">Active Tenders</option>
-                                    <option value="Inventory Assets">Inventory Assets</option>
-                                </select>
+                                    placeholder="Ex: En Stock, Appel d'offres..."
+                                    className="w-full bg-slate-950 border border-white/10 rounded-xl px-6 py-3.5 text-white text-[10px] font-black uppercase focus:outline-none focus:ring-2 focus:ring-amber-500/20 placeholder:text-slate-700"
+                                />
                             </div>
                             <div className="group md:col-span-2">
                                 <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 ml-1 group-focus-within:text-emerald-400">Commentaire Logistique</label>

@@ -24,13 +24,25 @@ const fmt = (d: Date, withTime = true) => {
     return `${D} ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
 };
 
-// ─── Type color identity ───────────────────────────────────────────────────────
+// ─── Type color identity (dynamic for custom types) ───────────────────────────
 type RGB = [number, number, number];
+const CUSTOM_TYPE_STYLES: Array<{ bg: RGB; text: RGB; dot: RGB }> = [
+    { bg: [6, 78, 59], text: [110, 231, 183], dot: [16, 185, 129] },   // emerald
+    { bg: [30, 58, 138], text: [147, 197, 253], dot: [59, 130, 246] }, // blue
+    { bg: [136, 19, 55], text: [253, 164, 175], dot: [244, 63, 94] },  // rose
+    { bg: [49, 46, 129], text: [165, 180, 252], dot: [99, 102, 241] }, // indigo
+    { bg: [124, 45, 18], text: [253, 186, 116], dot: [249, 115, 22] }, // orange
+];
 const getTypeStyle = (type: string): { bg: RGB; text: RGB; label: string; dot: RGB } => {
-    const t = (type || '').toLowerCase();
-    if (t.includes('consom')) return { bg: [120, 53, 15], text: [253, 186, 116], label: 'CONSOMMABLE', dot: [245, 158, 11] };
-    if (t.includes('inter')) return { bg: [76, 29, 149], text: [196, 181, 253], label: 'INTERCHANGEABLE', dot: [168, 85, 247] };
-    return { bg: [21, 94, 117], text: [103, 232, 249], label: 'PDR', dot: [6, 182, 212] };
+    const raw = (type || '').trim();
+    const t = raw.toLowerCase();
+    if (!raw || t === 'pdr') return { bg: [21, 94, 117], text: [103, 232, 249], label: 'PDR', dot: [6, 182, 212] };
+    if (t.includes('consom')) return { bg: [120, 53, 15], text: [253, 186, 116], label: safe(raw.toUpperCase()), dot: [245, 158, 11] };
+    if (t.includes('inter')) return { bg: [76, 29, 149], text: [196, 181, 253], label: safe(raw.toUpperCase()), dot: [168, 85, 247] };
+    let hash = 0;
+    for (let i = 0; i < t.length; i++) hash = (hash * 31 + t.charCodeAt(i)) >>> 0;
+    const style = CUSTOM_TYPE_STYLES[hash % CUSTOM_TYPE_STYLES.length];
+    return { ...style, label: safe(raw.toUpperCase()) };
 };
 
 // ─── Palette ───────────────────────────────────────────────────────────────────
@@ -96,28 +108,27 @@ export const exportPreparationsToPDF = async (
 
     // Aggregate all PDR items (Deduplicated by p.id)
     const uniquePDRs = new Map<string, { pdr: any; tasks: Set<string> }>();
-    let totalPDR = 0, totalConsom = 0, totalInter = 0;
-    
+    const typeCounts = new Map<string, number>();
+
     tasksWithPrep.forEach(t => {
         const pdrs: any[] = (t as any).pdrItems || (t as any).PDRItems || (t as any).spareParts || [];
         const isScheduled = 'startTime' in t;
         const st = isScheduled ? t as ScheduledTask : null;
         const taskAction = st ? st.action : ((t as any)['GLOBAL TASKS'] || '');
-        
+
         pdrs.forEach(p => {
             const pId = p.id || JSON.stringify(p);
             if (!uniquePDRs.has(pId)) {
                 uniquePDRs.set(pId, { pdr: p, tasks: new Set([taskAction]) });
-                const tp = (p.type || '').toLowerCase();
-                if (tp.includes('consom')) totalConsom++;
-                else if (tp.includes('inter')) totalInter++;
-                else totalPDR++;
+                const label = (p.type || '').trim() || 'PDR';
+                typeCounts.set(label, (typeCounts.get(label) || 0) + 1);
             } else {
                 uniquePDRs.get(pId)!.tasks.add(taskAction);
             }
         });
     });
-    const totalItems = totalPDR + totalConsom + totalInter;
+    const totalItems = uniquePDRs.size;
+    const sortedTypes = Array.from(typeCounts.entries()).sort((a, b) => b[1] - a[1]);
     const teamsSet = new Set(tasksWithPrep.map(t => (t as any).team || (t as any)['TYPE D\'EQUIPE']).filter(Boolean));
 
     const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
@@ -158,9 +169,12 @@ export const exportPreparationsToPDF = async (
     if (hasCol('kpi_taches_pdr')) stats.push({ v: `${prepCount}`, l: 'TACHES AVEC PDR', c: C.emerald });
     if (hasCol('kpi_pourcent')) stats.push({ v: `${prepPct}%`, l: 'DU PROJET', c: C.emerald });
     if (hasCol('kpi_total_art')) stats.push({ v: `${totalItems}`, l: 'TOTAL ARTICLES', c: C.cyan });
-    if (hasCol('kpi_pdr')) stats.push({ v: `${totalPDR}`, l: 'PDR', c: C.blue });
-    if (hasCol('kpi_consom')) stats.push({ v: `${totalConsom}`, l: 'CONSOMMABLES', c: C.amber });
-    if (hasCol('kpi_inter')) stats.push({ v: `${totalInter}`, l: 'INTERCHANGEABLES', c: C.purple });
+    if (hasCol('kpi_pdr') || hasCol('kpi_consom') || hasCol('kpi_inter')) {
+        sortedTypes.slice(0, 4).forEach(([tName, count]) => {
+            const st = getTypeStyle(tName);
+            stats.push({ v: `${count}`, l: st.label.slice(0, 16), c: st.dot });
+        });
+    }
     if (hasCol('kpi_equipes')) stats.push({ v: `${teamsSet.size}`, l: 'EQUIPES', c: [52, 211, 153] as RGB });
 
     if (stats.length > 0) {

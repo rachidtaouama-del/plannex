@@ -12,7 +12,7 @@ const formatDate = (date: Date | null | undefined): string => {
     });
 };
 
-export const exportToXLSX = (tasks: (ScheduledTask | SchedulingTaskData)[], fileName: string, type: 'highRisk' | 'thr' | 'simops' | 'preparations' | 'shiftWork' | 'scaffolding' | 'handling' | 'pth' | 'pf' | 'pp' | 'pl' | 'pe') => {
+export const exportToXLSX = (tasks: (ScheduledTask | SchedulingTaskData)[], fileName: string, type: 'highRisk' | 'thr' | 'simops' | 'preparations' | 'shiftWork' | 'scaffolding' | 'handling' | 'pth' | 'pf' | 'pp' | 'pl' | 'pe' | `permit:${string}`) => {
     let data: any[] = [];
 
     if (type === 'highRisk') {
@@ -72,7 +72,7 @@ export const exportToXLSX = (tasks: (ScheduledTask | SchedulingTaskData)[], file
             }
         });
         data = rows;
-    } else if (['shiftWork', 'scaffolding', 'handling', 'pth', 'pf', 'pp', 'pl', 'pe', 'thr', 'simops'].includes(type)) {
+    } else if (type.startsWith('permit:') || ['shiftWork', 'scaffolding', 'handling', 'pth', 'pf', 'pp', 'pl', 'pe', 'thr', 'simops'].includes(type)) {
         data = (tasks as ScheduledTask[]).map(t => ({
             'Action': t.action,
             'OT': t.ot || '',

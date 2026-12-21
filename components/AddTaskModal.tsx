@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import type { SchedulingTaskData, CostHubEntry } from '../types';
 import { TaskSelector } from './TaskSelector';
-import { CheckCircle2, XCircle, PenTool, Activity, CheckCircle, ShieldCheck } from 'lucide-react';
+import { XCircle, PenTool, Activity, CheckCircle } from 'lucide-react';
 
 interface CreatableSearchableSelectProps {
     label: string;
@@ -98,6 +98,7 @@ const initialFormState: Partial<SchedulingTaskData> = {
     'Nom Equipement': '',
     'FAMILLE': '',
     'DISCIPLINE': '',
+    'ZONE': '',
     'DUREE': 0.5,
     'EFFECTIF': 1,
     'Heures-Homme': 0.5,
@@ -106,28 +107,16 @@ const initialFormState: Partial<SchedulingTaskData> = {
     'COMMENTAIRE HSE': 0,
     'Type de Maintenance': 'PREVENTIVE',
     'COMPANY': '',
-    'POSTE NUMBER': '',
-    'POSTE DESCRIPTION': '',
+    'Unite': '',
     'QT': 0,
+    'Prix U': 0,
     'Additional Cost': 0,
-    'MO Required': 0,
-    'MO Readiness': 0,
-    'ADRPT Required': 0,
-    'ADRPT Readiness': 0,
+    'Latitude': undefined,
+    'Longitude': undefined,
 };
 
-export const AddTaskModal: React.FC<AddTaskModalProps> = ({ isOpen, onClose, onSave, allTasks, costData, costHubEntries }) => {
+export const AddTaskModal: React.FC<AddTaskModalProps> = ({ isOpen, onClose, onSave, allTasks }) => {
     const [formData, setFormData] = useState<Partial<SchedulingTaskData>>(initialFormState);
-    const [subcontractors, setSubcontractors] = useState<any[]>([{
-        id: Math.random().toString(36).substr(2, 9),
-        company: '',
-        posteNumber: '',
-        costType: 'HH',
-        qty: 0,
-        additionalCost: 0,
-        totalPrice: 0,
-        posteDescription: ''
-    }]);
     const [mode, setMode] = useState<'single' | 'multi'>('single');
     const [multiDisciplineData, setMultiDisciplineData] = useState<{ id: string; discipline: string; effectif: number }[]>([]);
     const [insertAfterId, setInsertAfterId] = useState<number | null>(null);
@@ -140,16 +129,6 @@ export const AddTaskModal: React.FC<AddTaskModalProps> = ({ isOpen, onClose, onS
     useEffect(() => {
         if (isOpen) {
             setFormData(initialFormState);
-            setSubcontractors([{
-                id: Math.random().toString(36).substr(2, 9),
-                company: '',
-                posteNumber: '',
-                costType: 'HH',
-                qty: 0,
-                additionalCost: 0,
-                totalPrice: 0,
-                posteDescription: ''
-            }]);
             setMode('single');
             setMultiDisciplineData([]);
             setInsertAfterId(null);
@@ -168,59 +147,6 @@ export const AddTaskModal: React.FC<AddTaskModalProps> = ({ isOpen, onClose, onS
         }
     }, [formData['DUREE'], formData['EFFECTIF'], mode]);
 
-    // Auto-fill logic moved to handleSubcontractorChange below
-
-    const handleSubcontractorChange = (id: string, field: string, value: any) => {
-        setSubcontractors(prev => prev.map(sub => {
-            if (sub.id !== id) return sub;
-
-            const updatedSub = { ...sub, [field]: value };
-            
-            if (field === 'company' || field === 'posteNumber') {
-                const match = costHubEntries?.find(c => 
-                    c.company.toUpperCase() === updatedSub.company.toUpperCase() && 
-                    String(c.posteNumber) === String(updatedSub.posteNumber)
-                );
-                
-                if (match) {
-                    updatedSub.posteDescription = match.posteDescription;
-                    updatedSub.costType = match.costType === 'HH' || match.costType === 'QT' ? match.costType : 'HH';
-                    updatedSub.totalPrice = (updatedSub.qty * (match.priceU || 0)) + updatedSub.additionalCost;
-                } else {
-                    updatedSub.posteDescription = '';
-                    updatedSub.totalPrice = updatedSub.additionalCost;
-                }
-            } else if (field === 'qty' || field === 'additionalCost') {
-                const match = costHubEntries?.find(c => 
-                    c.company.toUpperCase() === updatedSub.company.toUpperCase() && 
-                    String(c.posteNumber) === String(updatedSub.posteNumber)
-                );
-                updatedSub.totalPrice = (updatedSub.qty * (match?.priceU || 0)) + updatedSub.additionalCost;
-            }
-
-            return updatedSub;
-        }));
-    };
-
-    const addSubcontractor = () => {
-        setSubcontractors(prev => [...prev, {
-            id: Math.random().toString(36).substr(2, 9),
-            company: '',
-            posteNumber: '',
-            costType: 'HH',
-            qty: 0,
-            additionalCost: 0,
-            totalPrice: 0,
-            posteDescription: ''
-        }]);
-    };
-
-    const removeSubcontractor = (id: string) => {
-        if (subcontractors.length > 1) {
-            setSubcontractors(prev => prev.filter(s => s.id !== id));
-        }
-    };
-
     const { families, disciplines, equipments, companies, zones } = useMemo(() => ({
         families: [...new Set(allTasks.map(t => t.FAMILLE).filter(Boolean))].sort(),
         disciplines: [...new Set(allTasks.map(t => t.DISCIPLINE).filter(Boolean))].sort(),
@@ -236,11 +162,12 @@ export const AddTaskModal: React.FC<AddTaskModalProps> = ({ isOpen, onClose, onS
         let processedValue: string | number = value;
 
         const numericSelects = [
-            'COMMENTAIRE HSE', 'MO Required', 'MO Readiness', 'ADRPT Required', 'ADRPT Readiness',
-            'QT', 'Additional Cost'
+            'COMMENTAIRE HSE', 'QT', 'Prix U', 'Additional Cost'
         ];
 
-        if (type === 'number' || numericSelects.includes(name)) {
+        if (name === 'Latitude' || name === 'Longitude') {
+            processedValue = value === '' ? (undefined as any) : Number(value);
+        } else if (type === 'number' || numericSelects.includes(name)) {
             processedValue = Number(value);
             if (isNaN(processedValue as number)) processedValue = 0;
         }
@@ -282,6 +209,11 @@ export const AddTaskModal: React.FC<AddTaskModalProps> = ({ isOpen, onClose, onS
 
         const newTasks: Omit<SchedulingTaskData, 'id' | 'isScheduled' | 'START DATE' | 'END DATE' | 'TYPE D\'EQUIPE' | 'EQUIPE NUMBER' | 'MAX HOUR' | 'isKeyEvent' | 'predecessor'>[] = [];
 
+        const qty = Number(formData['QT']) || 0;
+        const priceU = Number(formData['Prix U']) || 0;
+        const addCost = Number(formData['Additional Cost']) || 0;
+        const directCost = (qty * priceU) + addCost;
+
         const baseTaskData = {
             'GLOBAL TASKS': formData['GLOBAL TASKS'] || '',
             'Nom Equipement': formData['Nom Equipement'] || '',
@@ -291,12 +223,16 @@ export const AddTaskModal: React.FC<AddTaskModalProps> = ({ isOpen, onClose, onS
             'AVIS': formData['AVIS'] || 'NA',
             'OT': formData['OT'] || 'NA',
             'COMMENTAIRE HSE': formData['COMMENTAIRE HSE'] || 0,
-            'MO Required': formData['MO Required'] || 0,
-            'MO Readiness': formData['MO Readiness'] || 0,
-            'ADRPT Required': formData['ADRPT Required'] || 0,
-            'ADRPT Readiness': formData['ADRPT Readiness'] || 0,
             'ZONE': formData['ZONE'] || '',
-            subcontractors: subcontractors
+            'COMPANY': formData['COMPANY'] || '',
+            'Unite': formData['Unite'] || '',
+            'QT': qty,
+            'Prix U': priceU,
+            'Additional Cost': addCost,
+            'DATA_COST': directCost,
+            'TOTAL_COST': directCost,
+            'Latitude': formData['Latitude'] !== undefined && formData['Latitude'] !== null && String(formData['Latitude']) !== '' ? Number(formData['Latitude']) : undefined,
+            'Longitude': formData['Longitude'] !== undefined && formData['Longitude'] !== null && String(formData['Longitude']) !== '' ? Number(formData['Longitude']) : undefined,
         };
 
         if (mode === 'single') {
@@ -465,137 +401,53 @@ export const AddTaskModal: React.FC<AddTaskModalProps> = ({ isOpen, onClose, onS
                         </div>
                     </div>
 
-                    {/* SECTION: BUDGET & COST CONTROL */}
+                    {/* SECTION: DIRECT PRICING & LOCATION */}
                     <div className="bg-slate-950/60 p-8 rounded-[2.5rem] border border-white/5 relative group">
-                        <div className="flex items-center justify-between mb-8">
+                        <div className="flex items-center justify-between mb-6">
                             <div className="flex items-center gap-4">
                                 <Activity className="w-5 h-5 text-emerald-400" />
                                 <div>
-                                    <h3 className="text-sm font-black text-white uppercase tracking-[0.2em]">Contrôle des Coûts</h3>
-                                    <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest leading-none mt-1">Intervenants & Tarification</p>
+                                    <h3 className="text-sm font-black text-white uppercase tracking-[0.2em]">Tarification Directe & Localisation</h3>
+                                    <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest leading-none mt-1">(Quantité × Prix U) + Additional Cost · Coordonnées GPS</p>
                                 </div>
                             </div>
-                            <button type="button" onClick={addSubcontractor} className="flex items-center gap-2 px-4 py-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 rounded-xl text-xs font-black uppercase transition-colors">
-                                + Ajouter Entreprise
-                            </button>
-                        </div>
-
-                        <div className="space-y-4">
-                            {subcontractors.map((sub, index) => (
-                                <div key={sub.id} className="bg-slate-900/40 border border-emerald-500/10 rounded-2xl p-5 relative overflow-hidden">
-                                    <div className="absolute top-0 left-0 bottom-0 w-1 bg-emerald-500/20"></div>
-                                    <div className="flex justify-between items-start mb-4">
-                                        <h4 className="text-xs font-black text-emerald-500 uppercase tracking-widest ml-2">Intervenant #{index + 1}</h4>
-                                        {subcontractors.length > 1 && (
-                                            <button type="button" onClick={() => removeSubcontractor(sub.id)} className="text-slate-500 hover:text-red-400 transition-colors">
-                                                <XCircle className="w-4 h-4" />
-                                            </button>
-                                        )}
-                                    </div>
-
-                                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4">
-                                        <div className="space-y-2 xl:col-span-1">
-                                            <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest ml-1">Entreprise</label>
-                                            <input type="text" list="add-companies" value={sub.company} onChange={e => handleSubcontractorChange(sub.id, 'company', e.target.value)} className="w-full bg-black/40 border border-white/5 rounded-xl px-4 py-3 text-white text-xs" placeholder="Company..." />
-                                            <datalist id="add-companies">{companies.map(c => <option key={c} value={c} />)}</datalist>
-                                        </div>
-                                        
-                                        <div className="space-y-2 xl:col-span-1">
-                                            <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest ml-1">Poste Number</label>
-                                            <input type="text" value={sub.posteNumber} onChange={e => handleSubcontractorChange(sub.id, 'posteNumber', e.target.value)} className="w-full bg-black/40 border border-white/5 rounded-xl px-4 py-3 text-white text-xs" placeholder="N°..." />
-                                        </div>
-
-                                        <div className="space-y-2 xl:col-span-1">
-                                            <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest ml-1">Quantité / Heures</label>
-                                            <div className="flex gap-2">
-                                                <input type="number" value={sub.qty} onChange={e => handleSubcontractorChange(sub.id, 'qty', parseFloat(e.target.value) || 0)} className="w-full bg-black/40 border border-white/5 rounded-xl px-4 py-3 text-white text-xs" />
-                                                <select value={sub.costType} onChange={e => handleSubcontractorChange(sub.id, 'costType', e.target.value)} className="bg-black/40 border border-white/5 rounded-xl px-2 text-[10px] font-bold text-slate-400">
-                                                    <option value="HH">HH</option>
-                                                    <option value="QT">QT</option>
-                                                </select>
-                                            </div>
-                                        </div>
-
-                                        <div className="space-y-2 xl:col-span-1">
-                                            <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest ml-1">Add. Cost (MAD)</label>
-                                            <input type="number" value={sub.additionalCost} onChange={e => handleSubcontractorChange(sub.id, 'additionalCost', parseFloat(e.target.value) || 0)} className="w-full bg-black/40 border border-white/5 rounded-xl px-4 py-3 text-white text-xs" />
-                                        </div>
-
-                                        <div className="space-y-2 xl:col-span-1">
-                                            <label className="text-[9px] font-black text-emerald-400 uppercase tracking-widest ml-1">Total (Auto)</label>
-                                            <div className="w-full bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-4 py-3 text-emerald-400 font-black text-xs tabular-nums truncate">
-                                                {new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2 }).format(sub.totalPrice)}
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div className="mt-3 bg-black/20 rounded-lg p-3 border border-white/5">
-                                        <p className="text-[10px] text-slate-400 font-mono">
-                                            <span className="font-black text-emerald-500 mr-2">AUTO DESC:</span> 
-                                            {sub.posteDescription || 'Poste non configuré...'}
-                                        </p>
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-
-                    {/* SECTION: PERMIS & HSE (Simplified) */}
-                    <div className="bg-white/5 p-8 rounded-[2.5rem] border border-white/5 shadow-2xl relative group">
-                        <div className="flex items-center gap-4 mb-8">
-                            <ShieldCheck className="w-5 h-5 text-emerald-400 transition-transform group-hover:scale-110" />
-                            <div>
-                                <h3 className="text-sm font-black text-white uppercase tracking-wider">Permis & HSE</h3>
-                                <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest mt-1 leading-none">Conformité et Procédures</p>
+                            <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-2xl px-4 py-2 text-right">
+                                <span className="text-[8px] font-black text-emerald-400 uppercase tracking-widest block">Coût Tâche (Auto)</span>
+                                <span className="text-sm font-black text-emerald-300 tabular-nums">
+                                    {new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2 }).format(((Number(formData['QT']) || 0) * (Number(formData['Prix U']) || 0)) + (Number(formData['Additional Cost']) || 0))} MAD
+                                </span>
                             </div>
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                            {/* Mode Opératoire (MO) */}
-                            <div className="bg-slate-950/40 p-6 rounded-[2rem] border border-white/5 transition-all hover:border-blue-500/20">
-                                <div className="flex items-center justify-between mb-4">
-                                    <label className="text-[10px] font-black text-blue-400 uppercase tracking-widest leading-none">Mode Opératoire (MO)</label>
-                                    <div className={`w-2 h-2 rounded-full ${formData['MO Required'] === 1 ? 'bg-blue-400 animate-pulse' : 'bg-slate-700'}`}></div>
+                        <div className="space-y-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+                                <CreatableSearchableSelect label="Entreprise (COMPANY)" name="COMPANY" value={formData['COMPANY'] || ''} onChange={handleSelectChange} options={companies} />
+                                <div className="group">
+                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Unité</label>
+                                    <input type="text" name="Unite" value={formData['Unite'] || ''} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white text-sm" placeholder="Ex: H, Forfait, U..." />
                                 </div>
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div>
-                                        <label className="block text-[8px] text-slate-500 uppercase font-black mb-1.5 ml-1">Requirement</label>
-                                        <select name="MO Required" value={formData['MO Required']} onChange={handleChange} className="w-full bg-slate-900 border border-white/5 rounded-xl px-3 py-2 text-[10px] font-black text-white cursor-pointer hover:bg-slate-800 transition-colors">
-                                            <option value="0">NON REQUIS</option>
-                                            <option value="1">REQUIS</option>
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label className="block text-[8px] text-slate-500 uppercase font-black mb-1.5 ml-1">Readiness</label>
-                                        <select name="MO Readiness" value={formData['MO Readiness']} onChange={handleChange} disabled={formData['MO Required'] === 0} className={`w-full bg-slate-900 border border-white/5 rounded-xl px-3 py-2 text-[10px] font-black cursor-pointer hover:bg-slate-800 transition-colors ${formData['MO Readiness'] === 1 ? 'text-emerald-400' : 'text-amber-500'} disabled:opacity-30 disabled:grayscale`}>
-                                            <option value="0">EN ATTENTE</option>
-                                            <option value="1">VALIDÉ (PRÊT)</option>
-                                        </select>
-                                    </div>
+                                <div className="group">
+                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Quantité</label>
+                                    <input type="number" name="QT" value={formData['QT'] ?? 0} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white font-mono" />
+                                </div>
+                                <div className="group">
+                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Prix U</label>
+                                    <input type="number" name="Prix U" value={formData['Prix U'] ?? 0} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white font-mono" />
+                                </div>
+                                <div className="group">
+                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Additional Cost</label>
+                                    <input type="number" name="Additional Cost" value={formData['Additional Cost'] ?? 0} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white font-mono" />
                                 </div>
                             </div>
 
-                            {/* ADRPT */}
-                            <div className="bg-slate-950/40 p-6 rounded-[2rem] border border-white/5 transition-all hover:border-emerald-500/20">
-                                <div className="flex items-center justify-between mb-4">
-                                    <label className="text-[10px] font-black text-emerald-400 uppercase tracking-widest leading-none">ADRPT</label>
-                                    <div className={`w-2 h-2 rounded-full ${formData['ADRPT Required'] === 1 ? 'bg-emerald-400 animate-pulse' : 'bg-slate-700'}`}></div>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-white/5">
+                                <div className="group">
+                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Latitude (GPS)</label>
+                                    <input type="number" step="any" name="Latitude" value={formData['Latitude'] ?? ''} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white font-mono" placeholder="Ex: 33.12345" />
                                 </div>
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div>
-                                        <label className="block text-[8px] text-slate-500 uppercase font-black mb-1.5 ml-1">Requirement</label>
-                                        <select name="ADRPT Required" value={formData['ADRPT Required']} onChange={handleChange} className="w-full bg-slate-900 border border-white/5 rounded-xl px-3 py-2 text-[10px] font-black text-white cursor-pointer hover:bg-slate-800 transition-colors">
-                                            <option value="0">NON REQUIS</option>
-                                            <option value="1">REQUIS</option>
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label className="block text-[8px] text-slate-500 uppercase font-black mb-1.5 ml-1">Readiness</label>
-                                        <select name="ADRPT Readiness" value={formData['ADRPT Readiness']} onChange={handleChange} disabled={formData['ADRPT Required'] === 0} className={`w-full bg-slate-900 border border-white/5 rounded-xl px-3 py-2 text-[10px] font-black cursor-pointer hover:bg-slate-800 transition-colors ${formData['ADRPT Readiness'] === 1 ? 'text-emerald-400' : 'text-amber-500'} disabled:opacity-30 disabled:grayscale`}>
-                                            <option value="0">EN ATTENTE</option>
-                                            <option value="1">VALIDÉ (PRÊT)</option>
-                                        </select>
-                                    </div>
+                                <div className="group">
+                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">Longitude (GPS)</label>
+                                    <input type="number" step="any" name="Longitude" value={formData['Longitude'] ?? ''} onChange={handleChange} className="w-full bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-white font-mono" placeholder="Ex: -8.12345" />
                                 </div>
                             </div>
                         </div>

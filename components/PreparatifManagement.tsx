@@ -5,11 +5,17 @@ import {
     Tooltip, ResponsiveContainer, Legend, PieChart, Pie, Cell, BarChart, Bar
 } from 'recharts';
 import { Package, Activity, Clock, Filter, Check, TrendingUp, TrendingDown, AlertTriangle, BarChart3, Layers, ShoppingCart, X, ChevronRight } from 'lucide-react';
+import { ReportExportMenu } from './ReportExportMenu';
+import { exportPdrReportPDF } from '../services/executivePdfReportService';
+import { exportPdrReportPPT } from '../services/executivePptReportService';
 
 interface PreparatifManagementProps {
     pdrItems: PDRItem[];
     tasks: SchedulingTaskData[];
     onUpdatePDR: (pdrItems: PDRItem[]) => void;
+    projectName?: string;
+    onExportGlobalPDF?: () => Promise<void>;
+    onExportGlobalPPT?: () => Promise<void>;
 }
 
 // ─────────────────────────────────────────────
@@ -43,10 +49,137 @@ function fmtPrice(n: number, sym: string) {
     return `${sym} ${n.toLocaleString('fr-FR')}`;
 }
 
+function normalizeStatus(val?: string | null): string {
+    const cleaned = String(val ?? '').trim().replace(/\s+/g, ' ');
+    return cleaned || 'Awaiting Process';
+}
+
+interface StatusTheme {
+    accent: string;
+    bg: string;
+    border: string;
+    ring: string;
+    textCls: string;
+    pillCls: string;
+    dotCls: string;
+    tooltipBg: string;
+    tooltipBorder: string;
+}
+
+const STATUS_PALETTE: StatusTheme[] = [
+    {
+        accent: '#10b981',
+        bg: 'from-emerald-500/10 to-transparent',
+        border: 'border-emerald-500/20',
+        ring: 'ring-emerald-500/20',
+        textCls: 'text-emerald-400',
+        pillCls: 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400',
+        dotCls: 'bg-emerald-500',
+        tooltipBg: 'bg-emerald-500/10',
+        tooltipBorder: 'border-emerald-500/20',
+    },
+    {
+        accent: '#0ea5e9',
+        bg: 'from-sky-500/10 to-transparent',
+        border: 'border-sky-500/20',
+        ring: 'ring-sky-500/20',
+        textCls: 'text-sky-400',
+        pillCls: 'bg-sky-500/10 border-sky-500/20 text-sky-400',
+        dotCls: 'bg-sky-500',
+        tooltipBg: 'bg-sky-500/10',
+        tooltipBorder: 'border-sky-500/20',
+    },
+    {
+        accent: '#f59e0b',
+        bg: 'from-amber-500/10 to-transparent',
+        border: 'border-amber-500/20',
+        ring: 'ring-amber-500/20',
+        textCls: 'text-amber-400',
+        pillCls: 'bg-amber-500/10 border-amber-500/20 text-amber-400',
+        dotCls: 'bg-amber-500',
+        tooltipBg: 'bg-amber-500/10',
+        tooltipBorder: 'border-amber-500/20',
+    },
+    {
+        accent: '#a78bfa',
+        bg: 'from-violet-500/10 to-transparent',
+        border: 'border-violet-500/20',
+        ring: 'ring-violet-500/20',
+        textCls: 'text-violet-400',
+        pillCls: 'bg-violet-500/10 border-violet-500/20 text-violet-400',
+        dotCls: 'bg-violet-500',
+        tooltipBg: 'bg-violet-500/10',
+        tooltipBorder: 'border-violet-500/20',
+    },
+    {
+        accent: '#06b6d4',
+        bg: 'from-cyan-500/10 to-transparent',
+        border: 'border-cyan-500/20',
+        ring: 'ring-cyan-500/20',
+        textCls: 'text-cyan-400',
+        pillCls: 'bg-cyan-500/10 border-cyan-500/20 text-cyan-400',
+        dotCls: 'bg-cyan-500',
+        tooltipBg: 'bg-cyan-500/10',
+        tooltipBorder: 'border-cyan-500/20',
+    },
+    {
+        accent: '#f43f5e',
+        bg: 'from-rose-500/10 to-transparent',
+        border: 'border-rose-500/20',
+        ring: 'ring-rose-500/20',
+        textCls: 'text-rose-400',
+        pillCls: 'bg-rose-500/10 border-rose-500/20 text-rose-400',
+        dotCls: 'bg-rose-500',
+        tooltipBg: 'bg-rose-500/10',
+        tooltipBorder: 'border-rose-500/20',
+    },
+    {
+        accent: '#818cf8',
+        bg: 'from-indigo-500/10 to-transparent',
+        border: 'border-indigo-500/20',
+        ring: 'ring-indigo-500/20',
+        textCls: 'text-indigo-400',
+        pillCls: 'bg-indigo-500/10 border-indigo-500/20 text-indigo-400',
+        dotCls: 'bg-indigo-500',
+        tooltipBg: 'bg-indigo-500/10',
+        tooltipBorder: 'border-indigo-500/20',
+    },
+    {
+        accent: '#fb923c',
+        bg: 'from-orange-500/10 to-transparent',
+        border: 'border-orange-500/20',
+        ring: 'ring-orange-500/20',
+        textCls: 'text-orange-400',
+        pillCls: 'bg-orange-500/10 border-orange-500/20 text-orange-400',
+        dotCls: 'bg-orange-500',
+        tooltipBg: 'bg-orange-500/10',
+        tooltipBorder: 'border-orange-500/20',
+    },
+];
+
+function getStatusVisual(status: string, idx: number): { theme: StatusTheme; icon: React.ReactElement; sublabel: string } {
+    const low = status.toLowerCase();
+    if (low === 'inventory assets') {
+        return { theme: STATUS_PALETTE[0], icon: <Package size={18} />, sublabel: 'Stock disponible' };
+    }
+    if (low === 'active tenders') {
+        return { theme: STATUS_PALETTE[1], icon: <Activity size={18} />, sublabel: "En cours d'appel d'offres" };
+    }
+    if (low === 'awaiting process') {
+        return { theme: STATUS_PALETTE[2], icon: <Clock size={18} />, sublabel: 'En attente de traitement' };
+    }
+    const icons = [<Package size={18} />, <Activity size={18} />, <Clock size={18} />, <Layers size={18} />, <ShoppingCart size={18} />, <TrendingUp size={18} />];
+    return {
+        theme: STATUS_PALETTE[idx % STATUS_PALETTE.length],
+        icon: icons[idx % icons.length],
+        sublabel: 'Statut logistique',
+    };
+}
+
 // ─────────────────────────────────────────────
 // Component
 // ─────────────────────────────────────────────
-export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrItems, tasks, onUpdatePDR }) => {
+export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrItems, tasks, onUpdatePDR, projectName, onExportGlobalPDF, onExportGlobalPPT }) => {
     const [searchTerm, setSearchTerm] = useState('');
     const [statusFilter, setStatusFilter] = useState<'all' | 'ready' | 'not-ready'>('all');
     const [logisticsFilter, setLogisticsFilter] = useState<string>('all');
@@ -57,7 +190,7 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
     const [timeResolution, setTimeResolution] = useState<number>(24);
     // ── Bulk selection ─────────────────────────
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-    const [bulkStatus, setBulkStatus] = useState<string>('Inventory Assets');
+    const [bulkStatus, setBulkStatus] = useState<string>('');
     const [bulkReadiness, setBulkReadiness] = useState<number>(1);
     // ── Modal/Filter state ─────────────────────
     const [criticityFilter, setCriticityFilter] = useState<'all' | 'critical'>('all');
@@ -214,7 +347,11 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
                                             <td className="px-4 py-2.5 text-[9px] text-slate-400 max-w-[160px] truncate">{item.sparePart}</td>
                                             <td className="px-4 py-2.5 text-[9px] font-bold text-amber-500 uppercase">{item.type || 'PDR'}</td>
                                             <td className="px-4 py-2.5">
-                                                <span className={`text-[7px] font-black uppercase px-1.5 py-0.5 rounded ${item.status === 'Inventory Assets' ? 'bg-emerald-500/10 text-emerald-400' : item.status === 'Active Tenders' ? 'bg-blue-500/10 text-blue-400' : 'bg-amber-500/10 text-amber-400'}`}>{item.status || 'Awaiting'}</span>
+                                                {(() => {
+                                                    const st = normalizeStatus(item.status);
+                                                    const th = statusThemeMap.get(st) || STATUS_PALETTE[2];
+                                                    return <span className={`text-[7px] font-black uppercase px-1.5 py-0.5 rounded border ${th.pillCls}`}>{st}</span>;
+                                                })()}
                                             </td>
                                             <td className="px-4 py-2.5 text-[9px] font-black text-white tabular-nums">{item.qty}</td>
                                             <td className="px-4 py-2.5 text-[9px] font-black text-sky-400 tabular-nums">{(item.totalPrice || 0).toLocaleString('fr-FR')}</td>
@@ -234,23 +371,18 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
     const StatusCardModal = () => {
         const card = logisticsCards.find(c => c.id === statusCardModal);
         if (!card) return null;
-        const items = pdrItems.filter(i =>
-            card.id === 'Awaiting Process' ? (!i.status || i.status === 'Awaiting Process') : i.status === card.id
-        );
+        const items = pdrItems.filter(i => normalizeStatus(i.status) === card.id);
         const readyItems = items.filter(i => i.readiness === 1);
-        const missingItems = items.filter(i => i.readiness === 0);
         const readyPct = items.length > 0 ? Math.round((readyItems.length / items.length) * 100) : 0;
 
         // By type
-        const typeColors = ['#0ea5e9', '#f59e0b', '#a78bfa', '#10b981', '#f97316', '#ec4899'];
+        const typeColors = ['#0ea5e9', '#f59e0b', '#a78bfa', '#10b981', '#f97316', '#ec4899', '#06b6d4', '#818cf8'];
         const byType: Record<string, number> = {};
-        items.forEach(i => { const t = i.type || 'PDR'; byType[t] = (byType[t] || 0) + 1; });
+        items.forEach(i => { const t = (i.type || '').trim() || 'Standard'; byType[t] = (byType[t] || 0) + 1; });
         const typeData = Object.entries(byType).map(([name, value], idx) => ({ name, value, fill: typeColors[idx % typeColors.length] }));
 
         const totalValue = items.reduce((s, i) => s + (i.totalPrice || 0), 0);
         const criticalInStatus = items.filter(i => i.criticity === 1).length;
-
-        const isInventory = card.id === 'Inventory Assets';
 
         return (
             <BaseModal open={!!statusCardModal} onClose={() => setStatusCardModal(null)}
@@ -259,20 +391,18 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
                 subtitle={`${items.length} articles · Dashboard Logistique`}>
 
                 {/* KPIs */}
-                <div className={`grid grid-cols-1 md:grid-cols-2 ${isInventory ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-6`}>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
                     <div className="rounded-2xl border border-white/5 bg-slate-900/60 p-6 shadow-xl relative overflow-hidden group hover:border-white/10 transition-all cursor-default">
                         <div className="absolute top-0 left-0 right-0 h-px" style={{ background: `linear-gradient(90deg, transparent, #fff3, transparent)` }} />
                         <p className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] mb-2">Total Articles</p>
                         <p className="text-4xl font-black tracking-tighter text-white">{items.length}</p>
                     </div>
 
-                    {isInventory && (
-                        <div className="rounded-2xl border border-white/5 bg-slate-900/60 p-6 shadow-xl relative overflow-hidden group hover:border-white/10 transition-all cursor-default">
-                            <div className="absolute top-0 left-0 right-0 h-px" style={{ background: `linear-gradient(90deg, transparent, ${readyPct >= 70 ? '#10b981' : readyPct >= 40 ? '#f59e0b' : '#ef4444'}80, transparent)` }} />
-                            <p className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] mb-2">Readiness Globale</p>
-                            <p className="text-4xl font-black tracking-tighter" style={{ color: readyPct >= 70 ? '#10b981' : readyPct >= 40 ? '#f59e0b' : '#ef4444' }}>{readyPct}%</p>
-                        </div>
-                    )}
+                    <div className="rounded-2xl border border-white/5 bg-slate-900/60 p-6 shadow-xl relative overflow-hidden group hover:border-white/10 transition-all cursor-default">
+                        <div className="absolute top-0 left-0 right-0 h-px" style={{ background: `linear-gradient(90deg, transparent, ${readyPct >= 70 ? '#10b981' : readyPct >= 40 ? '#f59e0b' : '#ef4444'}80, transparent)` }} />
+                        <p className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] mb-2">Readiness Globale</p>
+                        <p className="text-4xl font-black tracking-tighter" style={{ color: readyPct >= 70 ? '#10b981' : readyPct >= 40 ? '#f59e0b' : '#ef4444' }}>{readyPct}%</p>
+                    </div>
 
                     <div className="rounded-2xl border border-white/5 bg-slate-900/60 p-6 shadow-xl relative overflow-hidden group hover:border-white/10 transition-all cursor-default">
                         <div className="absolute top-0 left-0 right-0 h-px" style={{ background: `linear-gradient(90deg, transparent, ${card.accent}80, transparent)` }} />
@@ -287,22 +417,20 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
                     </div>
                 </div>
 
-                {/* Readiness bar - ONLY for Inventory Assets */}
-                {isInventory && (
-                    <div className="bg-slate-900/60 border border-white/5 rounded-3xl p-6 shadow-xl relative animate-in slide-in-from-bottom-2 duration-500">
-                        <div className="flex justify-between items-center mb-4">
-                            <p className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">Readiness Distribution Dashboard</p>
-                            <div className="flex gap-4">
-                                <span className="text-[10px] font-black text-white bg-white/5 px-3 py-1 rounded-full"><span className="text-emerald-400 mr-1">{readyItems.length}</span> Prêts</span>
-                                <span className="text-[10px] font-black text-white bg-white/5 px-3 py-1 rounded-full"><span className="text-rose-400 mr-1">{items.length - readyItems.length}</span> Manquants</span>
-                            </div>
-                        </div>
-                        <div className="h-4 bg-black/40 rounded-full overflow-hidden border border-white/5">
-                            <div className="h-full rounded-full transition-all duration-1000 ease-out"
-                                style={{ width: `${readyPct}%`, backgroundColor: card.accent, boxShadow: `0 0 20px ${card.accent}80` }} />
+                {/* Readiness bar */}
+                <div className="bg-slate-900/60 border border-white/5 rounded-3xl p-6 shadow-xl relative animate-in slide-in-from-bottom-2 duration-500">
+                    <div className="flex justify-between items-center mb-4">
+                        <p className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">Readiness Distribution Dashboard</p>
+                        <div className="flex gap-4">
+                            <span className="text-[10px] font-black text-white bg-white/5 px-3 py-1 rounded-full"><span className="text-emerald-400 mr-1">{readyItems.length}</span> Prêts</span>
+                            <span className="text-[10px] font-black text-white bg-white/5 px-3 py-1 rounded-full"><span className="text-rose-400 mr-1">{items.length - readyItems.length}</span> Manquants</span>
                         </div>
                     </div>
-                )}
+                    <div className="h-4 bg-black/40 rounded-full overflow-hidden border border-white/5">
+                        <div className="h-full rounded-full transition-all duration-1000 ease-out"
+                            style={{ width: `${readyPct}%`, backgroundColor: card.accent, boxShadow: `0 0 20px ${card.accent}80` }} />
+                    </div>
+                </div>
 
                 {/* Charts & Manifest */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 mt-4">
@@ -403,69 +531,56 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
         return { total, ready, missing, totalPrice, readyPct, criticalItems, totalCritical };
     }, [pdrItems]);
 
-    // ── Logistics Cards ────────────────────────
+    // ── Logistics Cards (100% Dynamic) ─────────
     const logisticsCards = useMemo(() => {
-        const getItems = (status: string) =>
-            status === 'Awaiting Process'
-                ? pdrItems.filter(i => !i.status || i.status === 'Awaiting Process')
-                : pdrItems.filter(i => i.status === status);
+        const groups = new Map<string, PDRItem[]>();
+        pdrItems.forEach(item => {
+            const st = normalizeStatus(item.status);
+            const arr = groups.get(st);
+            if (arr) arr.push(item);
+            else groups.set(st, [item]);
+        });
 
-        const getBudget = (status: string) => {
-            const items = getItems(status);
+        const legacyOrder = ['Inventory Assets', 'Active Tenders', 'Awaiting Process'];
+        const sortedEntries = Array.from(groups.entries()).sort((a, b) => {
+            const ia = legacyOrder.indexOf(a[0]);
+            const ib = legacyOrder.indexOf(b[0]);
+            if (ia !== -1 && ib !== -1) return ia - ib;
+            if (ia !== -1) return -1;
+            if (ib !== -1) return 1;
+            return b[1].length - a[1].length;
+        });
+
+        return sortedEntries.map(([statusName, items], idx) => {
             const total = items.reduce((s, i) => s + (i.totalPrice || 0), 0);
             const byType: Record<string, number> = {};
             items.forEach(i => {
-                const t = i.type || 'Standard';
+                const t = (i.type || '').trim() || 'Standard';
                 byType[t] = (byType[t] || 0) + (i.totalPrice || 0);
             });
-            return { total, byType: Object.entries(byType).sort((a, b) => b[1] - a[1]) };
-        };
-
-        return [
-            {
-                id: 'Inventory Assets',
-                label: 'Inventory Assets',
-                sublabel: 'Stock disponible',
-                count: pdrItems.filter(i => i.status === 'Inventory Assets').length,
-                ots: new Set(pdrItems.filter(i => i.status === 'Inventory Assets').map(i => i.OT).filter(Boolean)).size,
-                budget: getBudget('Inventory Assets'),
-                color: 'emerald' as const,
-                icon: <Package size={18} />,
-                accent: '#10b981',
-                bg: 'from-emerald-500/10 to-transparent',
-                border: 'border-emerald-500/20',
-                ring: 'ring-emerald-500/20',
-            },
-            {
-                id: 'Active Tenders',
-                label: 'Active Tenders',
-                sublabel: 'En cours d\'appel d\'offres',
-                count: pdrItems.filter(i => i.status === 'Active Tenders').length,
-                ots: new Set(pdrItems.filter(i => i.status === 'Active Tenders').map(i => i.OT).filter(Boolean)).size,
-                budget: getBudget('Active Tenders'),
-                color: 'blue' as const,
-                icon: <Activity size={18} />,
-                accent: '#0ea5e9',
-                bg: 'from-blue-500/10 to-transparent',
-                border: 'border-blue-500/20',
-                ring: 'ring-blue-500/20',
-            },
-            {
-                id: 'Awaiting Process',
-                label: 'Awaiting Process',
-                sublabel: 'En attente de traitement',
-                count: pdrItems.filter(i => !i.status || i.status === 'Awaiting Process').length,
-                ots: new Set(pdrItems.filter(i => !i.status || i.status === 'Awaiting Process').map(i => i.OT).filter(Boolean)).size,
-                budget: getBudget('Awaiting Process'),
-                color: 'amber' as const,
-                icon: <Clock size={18} />,
-                accent: '#f59e0b',
-                bg: 'from-amber-500/10 to-transparent',
-                border: 'border-amber-500/20',
-                ring: 'ring-amber-500/20',
-            }
-        ];
+            const visual = getStatusVisual(statusName, idx);
+            return {
+                id: statusName,
+                label: statusName,
+                sublabel: visual.sublabel,
+                count: items.length,
+                ots: new Set(items.map(i => i.OT).filter(Boolean)).size,
+                budget: { total, byType: Object.entries(byType).sort((a, b) => b[1] - a[1]) },
+                icon: visual.icon,
+                theme: visual.theme,
+                accent: visual.theme.accent,
+                bg: visual.theme.bg,
+                border: visual.theme.border,
+                ring: visual.theme.ring,
+            };
+        });
     }, [pdrItems]);
+
+    const statusThemeMap = useMemo(() => {
+        const m = new Map<string, StatusTheme>();
+        logisticsCards.forEach(c => m.set(c.id, c.theme));
+        return m;
+    }, [logisticsCards]);
 
     // ── S-Curve (optimised) ────────────────────
     const scurveData = useMemo(() => {
@@ -512,15 +627,13 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
             const linked = enriched.filter(i => i.taskStartTs !== null && i.taskStartTs <= ts);
             const planned = enriched.filter(i => i.deliveryTs !== null && i.deliveryTs <= ts).length;
 
-            const inventory = linked.filter(i =>
-                i.readiness === 1 || (i.status && (i.status.includes('Inventory') || i.status.includes('Assets')))
-            ).length;
-            const tender = linked.filter(i =>
-                i.readiness !== 1 && i.status && (i.status.includes('Tender') || i.status.includes('Active'))
-            ).length;
-            const awaiting = linked.filter(i =>
-                i.readiness !== 1 && (!i.status || i.status.includes('Awaiting') || i.status.includes('Process') || i.status.includes('Codif'))
-            ).length;
+            const statusCounts: Record<string, number> = {};
+            logisticsCards.forEach(c => { statusCounts[c.id] = 0; });
+            linked.forEach(i => {
+                const st = normalizeStatus(i.status);
+                statusCounts[st] = (statusCounts[st] || 0) + 1;
+            });
+
             const required = linked.length;
             // readyCount = items with readiness===1 (strict — reflects live toggle)
             const readyCount = linked.filter(i => i.readiness === 1).length;
@@ -528,35 +641,36 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
 
             return {
                 ts, dateLabel: dateStr,
-                'Inventory Assets': inventory,
-                'Active Tenders': tender,
-                'Awaiting Process': awaiting,
+                ...statusCounts,
                 'Planned Supply': planned,
                 'Total Demand': required,
                 'Ready Parts': readyCount,
                 Shortage: shortage,
-                inventory, tender, awaiting, required, planned, readyCount
+                required, planned, readyCount
             };
         });
-    }, [pdrItems, tasks, timeResolution]);
+    }, [pdrItems, tasks, timeResolution, logisticsCards]);
 
     const uniqueTypes = useMemo(() => {
-        const t = new Set(pdrItems.map(i => i.type).filter(Boolean));
-        return ['all', ...Array.from(t)];
+        const t = new Set(pdrItems.map(i => (i.type || '').trim()).filter(Boolean));
+        return ['all', ...Array.from(t).sort()];
+    }, [pdrItems]);
+
+    const uniqueUnites = useMemo(() => {
+        const u = new Set(pdrItems.map(i => (i.unite || '').trim()).filter(Boolean));
+        return Array.from(u).sort();
     }, [pdrItems]);
 
     const uniqueStatuses = useMemo(() => {
-        const s = new Set(pdrItems.map(i => i.status || 'Awaiting Process'));
-        return ['all', ...Array.from(s)];
-    }, [pdrItems]);
+        return ['all', ...logisticsCards.map(c => c.id)];
+    }, [logisticsCards]);
 
     const filteredItems = useMemo(() => pdrItems.filter(item => {
         const search = searchTerm.toLowerCase();
         const matchSearch = String(item.OT).toLowerCase().includes(search) || item.sparePart.toLowerCase().includes(search);
         const matchStatus = statusFilter === 'all' || (statusFilter === 'ready' ? item.readiness === 1 : item.readiness === 0);
-        const matchLog = logisticsFilter === 'all' ||
-            (logisticsFilter === 'Awaiting Process' ? (!item.status || item.status === 'Awaiting Process') : item.status === logisticsFilter);
-        const matchType = typeFilter === 'all' || item.type === typeFilter;
+        const matchLog = logisticsFilter === 'all' || normalizeStatus(item.status) === logisticsFilter;
+        const matchType = typeFilter === 'all' || (item.type || '').trim() === typeFilter;
         const matchCriticity = criticityFilter === 'all' || item.criticity === 1;
         return matchSearch && matchStatus && matchLog && matchType && matchCriticity;
     }), [pdrItems, searchTerm, statusFilter, logisticsFilter, typeFilter, criticityFilter]);
@@ -585,7 +699,9 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
         else setSelectedIds(new Set(filteredItems.map(i => i.id)));
     };
     const applyBulkStatus = () => {
-        onUpdatePDR(pdrItems.map(i => selectedIds.has(i.id) ? { ...i, status: bulkStatus as any } : i));
+        const nextStatus = bulkStatus.trim();
+        if (!nextStatus) return;
+        onUpdatePDR(pdrItems.map(i => selectedIds.has(i.id) ? { ...i, status: nextStatus } : i));
         setSelectedIds(new Set());
     };
     const applyBulkReadiness = () => {
@@ -621,19 +737,15 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
                     <span className="text-base font-black text-orange-400 tabular-nums">{d.planned}</span>
                 </div>
 
-                {/* Status breakdown */}
+                {/* Status breakdown (dynamic) */}
                 <div className="space-y-1.5 mb-3">
-                    {[
-                        { label: 'Inventory Assets', val: d.inventory, color: '#10b981', bg: 'bg-emerald-500/10', border: 'border-emerald-500/20', text: 'text-emerald-400' },
-                        { label: 'Active Tenders', val: d.tender, color: '#0ea5e9', bg: 'bg-blue-500/10', border: 'border-blue-500/20', text: 'text-blue-400' },
-                        { label: 'Awaiting Process', val: d.awaiting, color: '#f59e0b', bg: 'bg-amber-500/10', border: 'border-amber-500/20', text: 'text-amber-400' },
-                    ].map(row => (
-                        <div key={row.label} className={`flex items-center justify-between rounded-lg px-3 py-2 border ${row.bg} ${row.border}`}>
-                            <div className="flex items-center gap-2">
-                                <div className="w-2 h-2 rounded-full" style={{ backgroundColor: row.color, boxShadow: `0 0 6px ${row.color}80` }} />
-                                <span className="text-[10px] font-bold text-slate-300 uppercase">{row.label}</span>
+                    {logisticsCards.map(card => (
+                        <div key={card.id} className={`flex items-center justify-between rounded-lg px-3 py-2 border ${card.theme.tooltipBg} ${card.theme.tooltipBorder}`}>
+                            <div className="flex items-center gap-2 min-w-0 pr-2">
+                                <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: card.accent, boxShadow: `0 0 6px ${card.accent}80` }} />
+                                <span className="text-[10px] font-bold text-slate-300 uppercase truncate">{card.label}</span>
                             </div>
-                            <span className={`text-sm font-black tabular-nums ${row.text}`}>{row.val}</span>
+                            <span className={`text-sm font-black tabular-nums ${card.theme.textCls}`}>{d[card.id] ?? 0}</span>
                         </div>
                     ))}
                 </div>
@@ -673,40 +785,37 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
             if (i.readiness === 1) byType[t].ready++; else byType[t].missing++;
         });
 
-        // By status
-        const statusMap: Record<string, number> = { 'Inventory Assets': 0, 'Active Tenders': 0, 'Awaiting Process': 0 };
+        // By status (dynamic)
+        const statusMap: Record<string, number> = {};
         items.forEach(i => {
-            const s = i.status || 'Awaiting Process';
-            if (statusMap[s] !== undefined) statusMap[s]++;
+            const s = normalizeStatus(i.status);
+            statusMap[s] = (statusMap[s] || 0) + 1;
         });
 
-        const typeColors = ['#0ea5e9', '#f59e0b', '#a78bfa', '#10b981', '#f97316', '#ec4899'];
+        const typeColors = ['#0ea5e9', '#f59e0b', '#a78bfa', '#10b981', '#f97316', '#ec4899', '#06b6d4', '#818cf8'];
         const typeData = Object.entries(byType).map(([name, v], idx) => ({
             name, ...v, fill: typeColors[idx % typeColors.length]
         }));
 
-        const statusData = [
-            { name: 'Inventory', value: statusMap['Inventory Assets'], fill: '#10b981' },
-            { name: 'Active Tenders', value: statusMap['Active Tenders'], fill: '#0ea5e9' },
-            { name: 'Awaiting', value: statusMap['Awaiting Process'], fill: '#f59e0b' },
-        ];
+        const statusData = Object.entries(statusMap).map(([name, value], idx) => ({
+            name,
+            value,
+            fill: statusThemeMap.get(name)?.accent || STATUS_PALETTE[idx % STATUS_PALETTE.length].accent,
+        }));
 
         const totalValue = items.reduce((s, i) => s + (i.totalPrice || 0), 0);
         const readyPct = items.length > 0 ? Math.round((ready.length / items.length) * 100) : 0;
 
         return { items, ready, missing, byType: typeData, statusData, totalValue, readyPct };
-    }, [pdrItems]);
+    }, [pdrItems, statusThemeMap]);
 
 
     const StatusPill = ({ status }: { status?: string }) => {
-        const s = status || 'Awaiting Process';
-        const cfg =
-            s === 'Inventory Assets' ? { cls: 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400', dot: 'bg-emerald-500' } :
-                s === 'Active Tenders' ? { cls: 'bg-blue-500/10 border-blue-500/20 text-blue-400', dot: 'bg-blue-500' } :
-                    { cls: 'bg-amber-500/10 border-amber-500/20 text-amber-500', dot: 'bg-amber-500 animate-pulse' };
+        const s = normalizeStatus(status);
+        const th = statusThemeMap.get(s) || STATUS_PALETTE[2];
         return (
-            <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[9px] font-black uppercase tracking-wider ${cfg.cls}`}>
-                <div className={`w-1.5 h-1.5 rounded-full ${cfg.dot}`} />
+            <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[9px] font-black uppercase tracking-wider ${th.pillCls}`}>
+                <div className={`w-1.5 h-1.5 rounded-full ${th.dotCls}`} />
                 {s}
             </div>
         );
@@ -716,6 +825,21 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
         <div className="flex flex-col gap-6 w-full p-4 sm:p-6 lg:p-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
             <CriticalModal />
             <StatusCardModal />
+
+            {/* ══ Top Export Bar ══════════════════════ */}
+            <div className="flex flex-wrap items-center justify-between gap-4 relative z-40">
+                <div>
+                    <h2 className="text-sm font-black uppercase tracking-[0.22em] text-white">Gestion <span className="text-amber-400">PDR</span></h2>
+                    <p className="text-[9px] font-bold uppercase tracking-widest text-slate-500 mt-0.5">Pièces de Rechange · Suivi Logistique & Valorisation</p>
+                </div>
+                <ReportExportMenu
+                    accent="amber"
+                    onExportPDF={() => exportPdrReportPDF(pdrItems, { projectName })}
+                    onExportPPT={() => exportPdrReportPPT(pdrItems, { projectName })}
+                    onExportGlobalPDF={onExportGlobalPDF}
+                    onExportGlobalPPT={onExportGlobalPPT}
+                />
+            </div>
 
             {/* ══ KPI Command Bar ══════════════════════ */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -773,8 +897,14 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
                 ))}
             </div>
 
-            {/* ══ Logistics Status Cards ═══════════════ */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* ══ Logistics Status Cards (Dynamic Grid) ═ */}
+            {logisticsCards.length > 0 && (
+            <div className={`grid gap-4 ${
+                logisticsCards.length === 1 ? 'grid-cols-1' :
+                logisticsCards.length === 2 ? 'grid-cols-1 md:grid-cols-2' :
+                logisticsCards.length === 4 ? 'grid-cols-1 md:grid-cols-2 xl:grid-cols-4' :
+                'grid-cols-1 md:grid-cols-2 lg:grid-cols-3'
+            }`}>
                 {logisticsCards.map(card => {
                     const isActive = logisticsFilter === card.id;
                     const pct = stats.total > 0 ? Math.round((card.count / stats.total) * 100) : 0;
@@ -855,6 +985,7 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
                     );
                 })}
             </div>
+            )}
 
             {/* ══ S-Curve ══════════════════════════════ */}
             <div className="relative bg-slate-900/60 backdrop-blur-xl border border-white/5 rounded-2xl p-8 shadow-2xl overflow-hidden">
@@ -890,19 +1021,17 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
                     </div>
                 </div>
 
-                {/* Legend strips */}
+                {/* Legend strips (dynamic) */}
                 <div className="flex flex-wrap gap-4 mb-6 pl-2">
                     {[
                         { label: 'Total Demand', color: '#ef4444', dashed: true },
                         { label: 'Ready Parts', color: '#10b981', dashed: true },
-                        { label: 'Inventory Assets', color: '#10b981', area: true },
-                        { label: 'Active Tenders', color: '#0ea5e9', area: true },
-                        { label: 'Awaiting Process', color: '#f59e0b', area: true },
+                        ...logisticsCards.map(c => ({ label: c.label, color: c.accent, area: true })),
                         { label: 'Critical Shortage', color: '#ef4444', area: true },
                     ].map(l => (
                         <div key={l.label} className="flex items-center gap-1.5">
                             <div className="relative flex items-center" style={{ width: 24, height: 10 }}>
-                                {l.dashed
+                                {(l as any).dashed
                                     ? <div style={{ borderTop: `2.5px solid ${l.color}`, width: 24 }} />
                                     : <div style={{ width: 12, height: 8, backgroundColor: `${l.color}30`, border: `1px solid ${l.color}60`, borderRadius: 2 }} />
                                 }
@@ -918,14 +1047,10 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
                         <ResponsiveContainer width="100%" height="100%">
                             <ComposedChart data={scurveData} margin={{ top: 10, right: 20, left: -10, bottom: 0 }}>
                                 <defs>
-                                    {[
-                                        { id: 'inv', color: '#10b981' },
-                                        { id: 'tend', color: '#0ea5e9' },
-                                        { id: 'wait', color: '#f59e0b' },
-                                    ].map(g => (
-                                        <linearGradient key={g.id} id={`sc_${g.id}`} x1="0" y1="0" x2="0" y2="1">
-                                            <stop offset="5%" stopColor={g.color} stopOpacity={0.35} />
-                                            <stop offset="95%" stopColor={g.color} stopOpacity={0.03} />
+                                    {logisticsCards.map((c, idx) => (
+                                        <linearGradient key={c.id} id={`sc_st_${idx}`} x1="0" y1="0" x2="0" y2="1">
+                                            <stop offset="5%" stopColor={c.accent} stopOpacity={0.35} />
+                                            <stop offset="95%" stopColor={c.accent} stopOpacity={0.03} />
                                         </linearGradient>
                                     ))}
                                 </defs>
@@ -942,13 +1067,11 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
                                 />
                                 <Tooltip content={<SCurveTooltip />} cursor={{ stroke: '#ffffff10', strokeWidth: 1 }} />
 
-                                {/* Background stacked areas – subdued context */}
-                                <Area type="monotone" dataKey="Inventory Assets" stackId="1" stroke="#10b981" strokeWidth={0}
-                                    fillOpacity={1} fill="url(#sc_inv)" isAnimationActive animationDuration={1200} legendType="none" />
-                                <Area type="monotone" dataKey="Active Tenders" stackId="1" stroke="#0ea5e9" strokeWidth={0}
-                                    fillOpacity={1} fill="url(#sc_tend)" isAnimationActive animationDuration={1500} legendType="none" />
-                                <Area type="monotone" dataKey="Awaiting Process" stackId="1" stroke="#f59e0b" strokeWidth={0}
-                                    fillOpacity={1} fill="url(#sc_wait)" isAnimationActive animationDuration={1800} legendType="none" />
+                                {/* Background stacked areas – dynamic per status */}
+                                {logisticsCards.map((c, idx) => (
+                                    <Area key={c.id} type="monotone" dataKey={c.id} stackId="1" stroke={c.accent} strokeWidth={0}
+                                        fillOpacity={1} fill={`url(#sc_st_${idx})`} isAnimationActive animationDuration={1200 + idx * 200} legendType="none" />
+                                ))}
 
                                 {/* Critical shortage zone */}
                                 {scurveData.some(d => d.Shortage > 0) && (
@@ -1109,14 +1232,16 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
                                     Appliquer Readiness
                                 </button>
                             </div>
-                            {/* Bulk Status */}
+                            {/* Bulk Status (flexible: pick existing or type new) */}
                             <div className="flex items-center gap-1 bg-black/40 border border-white/5 rounded-xl p-1">
-                                <select value={bulkStatus} onChange={e => setBulkStatus(e.target.value)}
-                                    className="bg-transparent border-none text-[9px] font-black text-sky-400 uppercase pl-2 pr-1 focus:ring-0 appearance-none cursor-pointer">
-                                    <option value="Inventory Assets" className="bg-slate-900">Inventory Assets</option>
-                                    <option value="Active Tenders" className="bg-slate-900">Active Tenders</option>
-                                    <option value="Awaiting Process" className="bg-slate-900">Awaiting Process</option>
-                                </select>
+                                <input
+                                    type="text"
+                                    list="prep-pdr-statuses"
+                                    value={bulkStatus}
+                                    onChange={e => setBulkStatus(e.target.value)}
+                                    placeholder="Statut existant ou nouveau..."
+                                    className="bg-transparent border-none text-[9px] font-black text-sky-400 uppercase px-2 py-1 focus:ring-0 focus:outline-none w-40 placeholder:text-slate-600"
+                                />
                                 <button onClick={applyBulkStatus}
                                     className="px-3 py-1.5 bg-sky-500 hover:bg-sky-400 text-black text-[9px] font-black uppercase rounded-lg transition-all active:scale-95">
                                     Appliquer Statut
@@ -1199,25 +1324,59 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
                                                 <div className="absolute -bottom-0.5 left-0 w-0 h-px bg-sky-500/50 transition-all group-focus-within/cell:w-full" />
                                             </div>
                                         </td>
-                                        {/* Type */}
+                                        {/* Type & Unité (editable inline with suggestions) */}
                                         <td className="px-5 py-4 whitespace-nowrap">
-                                            <div className="flex flex-col">
-                                                <span className="text-[9px] font-black text-amber-500 uppercase tracking-widest">{item.type || 'N/A'}</span>
-                                                <span className="text-[8px] text-slate-700 font-bold uppercase">{item.unite || 'UNIT'}</span>
+                                            <div className="flex flex-col gap-0.5 min-w-[110px]">
+                                                <input
+                                                    key={`${item.id}-type-${item.type}`}
+                                                    type="text"
+                                                    list="prep-pdr-types"
+                                                    defaultValue={item.type || ''}
+                                                    placeholder="Type..."
+                                                    onBlur={e => {
+                                                        const v = e.target.value.trim();
+                                                        if (v !== (item.type || '').trim()) handleUpdateItem(item.id, { type: v });
+                                                    }}
+                                                    onKeyDown={e => { if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur(); }}
+                                                    className="bg-transparent border-none p-0 text-[9px] font-black text-amber-500 uppercase tracking-widest focus:ring-0 focus:text-amber-300 w-full cursor-text placeholder:text-slate-700"
+                                                />
+                                                <input
+                                                    key={`${item.id}-unite-${item.unite}`}
+                                                    type="text"
+                                                    list="prep-pdr-unites"
+                                                    defaultValue={item.unite || ''}
+                                                    placeholder="Unité..."
+                                                    onBlur={e => {
+                                                        const v = e.target.value.trim();
+                                                        if (v !== (item.unite || '').trim()) handleUpdateItem(item.id, { unite: v });
+                                                    }}
+                                                    onKeyDown={e => { if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur(); }}
+                                                    className="bg-transparent border-none p-0 text-[8px] text-slate-500 font-bold uppercase focus:ring-0 focus:text-slate-200 w-full cursor-text placeholder:text-slate-700"
+                                                />
                                             </div>
                                         </td>
-                                        {/* Status */}
+                                        {/* Status (editable inline: pick existing or type a new one) */}
                                         <td className="px-5 py-4">
-                                            <div className="relative group/sel">
-                                                <select value={item.status || 'Awaiting Process'}
-                                                    onChange={e => handleUpdateItem(item.id, { status: e.target.value as any })}
-                                                    className={`text-[9px] font-black uppercase tracking-widest appearance-none bg-transparent border-none cursor-pointer focus:ring-0 pr-4 ${item.status === 'Inventory Assets' ? 'text-emerald-400' : item.status === 'Active Tenders' ? 'text-blue-400' : 'text-amber-500'}`}>
-                                                    <option value="Awaiting Process" className="bg-slate-900">Awaiting Process</option>
-                                                    <option value="Active Tenders" className="bg-slate-900">Active Tenders</option>
-                                                    <option value="Inventory Assets" className="bg-slate-900">Inventory Assets</option>
-                                                </select>
-                                                <svg className="absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none opacity-30" width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M19 9l-7 7-7-7" /></svg>
-                                            </div>
+                                            {(() => {
+                                                const st = normalizeStatus(item.status);
+                                                const th = statusThemeMap.get(st) || STATUS_PALETTE[2];
+                                                return (
+                                                    <input
+                                                        key={`${item.id}-status-${st}`}
+                                                        type="text"
+                                                        list="prep-pdr-statuses"
+                                                        defaultValue={st}
+                                                        placeholder="Statut..."
+                                                        onBlur={e => {
+                                                            const v = e.target.value.trim();
+                                                            if (v && v !== st) handleUpdateItem(item.id, { status: v });
+                                                            else e.target.value = st;
+                                                        }}
+                                                        onKeyDown={e => { if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur(); }}
+                                                        className={`bg-transparent border-none p-0 text-[9px] font-black uppercase tracking-widest focus:ring-0 w-36 cursor-text ${th.textCls}`}
+                                                    />
+                                                );
+                                            })()}
                                         </td>
                                         {/* Qty */}
                                         <td className="px-5 py-4">
@@ -1331,6 +1490,16 @@ export const PreparatifManagement: React.FC<PreparatifManagementProps> = ({ pdrI
                     </div>
                 </div>
             )}
+            {/* ══ Datalists for flexible Type / Unité / Statut ══ */}
+            <datalist id="prep-pdr-types">
+                {uniqueTypes.filter(t => t !== 'all').map(t => <option key={t} value={t} />)}
+            </datalist>
+            <datalist id="prep-pdr-unites">
+                {uniqueUnites.map(u => <option key={u} value={u} />)}
+            </datalist>
+            <datalist id="prep-pdr-statuses">
+                {logisticsCards.map(c => <option key={c.id} value={c.id} />)}
+            </datalist>
         </div>
     );
 };

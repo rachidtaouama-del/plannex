@@ -7,6 +7,7 @@
 import jsPDF from 'jspdf';
 import type { AppParameters, ScheduledTask } from '../types';
 import { drawProfessionalCoverPage } from './pdfCoverPageService';
+import { taskHasPermit } from './permitUtils';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const safe = (s: string): string =>
@@ -25,6 +26,18 @@ const fmtDate = (date: Date, withTime = true): string => {
 };
 
 // ─── Per-permit-type identity config ──────────────────────────────────────────
+export interface PermitPdfChecklistItem {
+    cat: string;
+    item: string;
+}
+
+export interface PermitPdfOptions {
+    includeSafetyBanner?: boolean;
+    customSafetyNote?: string;
+    includeChecklist?: boolean;
+    customChecklistItems?: PermitPdfChecklistItem[];
+}
+
 interface PermitConfig {
     icon: string;          // Text symbol used as pseudo-icon in PDF
     accentR: number; accentG: number; accentB: number;
@@ -87,21 +100,63 @@ const addFooter = (doc: jsPDF, PW: number, PH: number, M: number, cfg: PermitCon
     doc.rect(M, PH - 3, PW - M * 2, 1.5, 'F');
 };
 
+export const getDefaultPermitSafetyNote = (permitKey: string): string => {
+    const k = (permitKey || '').toLowerCase();
+    if (k.includes('hauteur')) return PERMIT_CONFIGS.pth.safetyNote;
+    if (k.includes('feu')) return PERMIT_CONFIGS.pf.safetyNote;
+    if (k.includes('penetration') || k.includes('pénétration')) return PERMIT_CONFIGS.pp.safetyNote;
+    if (k.includes('levage')) return PERMIT_CONFIGS.pl.safetyNote;
+    if (k.includes('excavation')) return PERMIT_CONFIGS.pe.safetyNote;
+    return 'Validation HSE Obligatoire avant execution - Respect strict des consignes de securite';
+};
+
+export const getDefaultPermitChecklistItems = (permitKey: string): PermitPdfChecklistItem[] => {
+    const items: PermitPdfChecklistItem[] = [
+        { cat: 'DOCUMENTATION', item: 'Permis de travail dument rempli et signe par toutes les parties prenantes' },
+        { cat: 'ANALYSE RISQUES', item: "Analyse des risques (JSA/AHA) realisee et communiquee a l'equipe" },
+        { cat: 'EPI', item: 'Equipements de Protection Individuelle (EPI) specifiques verifies' },
+        { cat: 'CONSIGNATION', item: 'Mise en securite / Consignation effectuee (LOTO) avant demarrage' },
+        { cat: 'INSPECTION', item: 'Outillage et equipements inspectes et declares conformes' },
+        { cat: 'ZONE DE TRAVAIL', item: 'Zone de travail balisee, securisee et degagee de tout obstacle' },
+        { cat: 'SUPERVISION', item: 'Superviseur HSE / Surveillant designe, present et identifie' },
+        { cat: 'URGENCE', item: "Procedures d'urgence et d'evacuation connues de tout le personnel" },
+    ];
+    const pkLow = String(permitKey || '').toLowerCase();
+    if (pkLow.includes('penetration') || pkLow.includes('pénétration') || pkLow.includes('confin')) {
+        items.push({ cat: 'ATMOSPHERE', item: "Mesure d'oxygene et detection de gaz realisees et conformes" });
+        items.push({ cat: 'SAUVETAGE', item: "Ventilation forcee et equipements de sauvetage prets a l'emploi" });
+    } else if (pkLow.includes('hauteur') || pkLow.includes('height')) {
+        items.push({ cat: 'ANTI-CHUTE', item: "Harnais de securite inspectes et points d'ancrage fiables valides" });
+        items.push({ cat: 'ACCES SECURISE', item: 'Echafaudages dument receptionnes (tag vert)' });
+    } else if (pkLow.includes('feu') || pkLow.includes('fire') || pkLow.includes('hot')) {
+        items.push({ cat: 'PREVENTION INCENDIE', item: 'Environnement degage de tout combustible et protege par baches ignifugees' });
+        items.push({ cat: 'EXTINCTION', item: 'Extincteurs adaptes a portee de main et surveillant etincelles designe' });
+    } else if (pkLow.includes('levage') || pkLow.includes('lifting')) {
+        items.push({ cat: 'MANUTENTION', item: 'Elingues, manilles et apparaux de levage inspectes et certifies conformes' });
+        items.push({ cat: "ZONE D'EXCLUSION", item: 'Perimetre balise et cheminement valide (aucun survol de personnel)' });
+    } else if (pkLow.includes('excav')) {
+        items.push({ cat: 'RESEAUX SOUTERRAINS', item: 'Sondage, detection et marquage des reseaux enterres effectues' });
+        items.push({ cat: 'STABILITE DU SOL', item: 'Blindage, talutage ou etaiement mis en place pour prevenir les eboulements' });
+    }
+    return items;
+};
+
 // ─── Main export ──────────────────────────────────────────────────────────────
 export const exportPermitTasksToPDF = async (
     tasksToExport: ScheduledTask[],
     parameters: AppParameters,
-    permitKey: keyof ScheduledTask,
+    permitKey: string,
     customTitle: string,
     labelTotal: string,
     labelFound: string,
     labelNotFound: string,
     bannerColor: [number, number, number],
     selectedColumns?: string[],
-    allTasks?: ScheduledTask[]
+    allTasks?: ScheduledTask[],
+    permitOptions?: PermitPdfOptions
 ): Promise<jsPDF> => {
     return new Promise((resolve, reject) => {
-        const tasks = tasksToExport.filter(task => task[permitKey] === 1);
+        const tasks = tasksToExport.filter(task => (task as any)[permitKey] === 1 || taskHasPermit(task, permitKey));
 
         if (tasks.length === 0) {
             reject(new Error(`Aucune tache avec ${labelTotal.toLowerCase()} n'a ete trouvee.`));
@@ -186,20 +241,25 @@ export const exportPermitTasksToPDF = async (
             });
             Y += BANNER_H + 8;
 
-            // ── SAFETY WARNING ──────────────────────────────────────────────
-            doc.setFillColor(255, 248, 235);
-            doc.roundedRect(M, Y, PW - M * 2, 18, 2, 2, 'F');
-            doc.setFillColor(cfg.accentR, cfg.accentG, cfg.accentB);
-            doc.rect(M, Y, 4, 18, 'F');
-            doc.setFont('helvetica', 'bold');
-            doc.setFontSize(7.5);
-            doc.setTextColor(cfg.accentR - 30, cfg.accentG, cfg.accentB);
-            doc.text(safe(`! MESURES ${cfg.subcategory.toUpperCase()} :`), M + 7, Y + 7);
-            doc.setFont('helvetica', 'normal');
-            doc.setFontSize(7);
-            doc.setTextColor(60, 50, 40);
-            doc.text(safe(cfg.safetyNote), M + 7, Y + 13, { maxWidth: PW - M * 2 - 12 });
-            Y += 25;
+            // ── SAFETY WARNING (opt-in only) ────────────────────────────────
+            if (permitOptions?.includeSafetyBanner) {
+                const noteText = (permitOptions.customSafetyNote || '').trim() || cfg.safetyNote;
+                const noteLines = doc.splitTextToSize(safe(noteText), PW - M * 2 - 14);
+                const boxH = Math.max(18, 10 + noteLines.length * 4.2);
+                doc.setFillColor(255, 248, 235);
+                doc.roundedRect(M, Y, PW - M * 2, boxH, 2, 2, 'F');
+                doc.setFillColor(cfg.accentR, cfg.accentG, cfg.accentB);
+                doc.rect(M, Y, 4, boxH, 'F');
+                doc.setFont('helvetica', 'bold');
+                doc.setFontSize(7.5);
+                doc.setTextColor(Math.max(0, cfg.accentR - 30), cfg.accentG, cfg.accentB);
+                doc.text(safe(`! MESURES ${cfg.subcategory.toUpperCase()} :`), M + 7, Y + 7);
+                doc.setFont('helvetica', 'normal');
+                doc.setFontSize(7);
+                doc.setTextColor(60, 50, 40);
+                doc.text(noteLines, M + 7, Y + 13);
+                Y += boxH + 7;
+            }
 
             // ── MAIN SECTION HEADER ─────────────────────────────────────────
             doc.setFont('helvetica', 'bold');
@@ -343,91 +403,77 @@ export const exportPermitTasksToPDF = async (
                 }
             });
 
-            // ── HSE VALIDATION CHECKLIST ──────────────────────────────
-            if (Y + 80 > PH - 22) {
-                addFooter(doc, PW, PH, M, cfg);
-                doc.addPage();
-                Y = M;
-            } else {
-                Y += 8;
+            // ── HSE VALIDATION CHECKLIST (opt-in only) ────────────────
+            if (permitOptions?.includeChecklist) {
+                const rawChecklist = (permitOptions.customChecklistItems && permitOptions.customChecklistItems.length > 0)
+                    ? permitOptions.customChecklistItems.filter(c => (c.item || '').trim() !== '')
+                    : getDefaultPermitChecklistItems(permitKey);
+
+                const checklistItems = rawChecklist.map(c => ({
+                    cat: safe((c.cat || 'CONTRÔLE').toUpperCase()),
+                    item: safe(c.item),
+                }));
+
+                if (checklistItems.length > 0) {
+                    const CHK_COLS = 2;
+                    const CHK_W = (PW - M * 2 - 8) / CHK_COLS;
+                    const neededH = 26 + Math.ceil(checklistItems.length / CHK_COLS) * 16;
+
+                    if (Y + neededH > PH - 22) {
+                        addFooter(doc, PW, PH, M, cfg);
+                        doc.addPage();
+                        Y = M;
+                    } else {
+                        Y += 8;
+                    }
+
+                    doc.setFont('helvetica', 'bold');
+                    doc.setFontSize(10);
+                    doc.setTextColor(12, 18, 35);
+                    doc.text(safe('CHECKLIST DE VALIDATION HSE AVANT EXECUTION'), M, Y + 5);
+                    doc.setFillColor(cfg.accentR, cfg.accentG, cfg.accentB);
+                    doc.rect(M, Y + 8, 52, 1.5, 'F');
+                    Y += 18;
+
+                    checklistItems.forEach((chk, i) => {
+                        const col = i % CHK_COLS;
+                        const row = Math.floor(i / CHK_COLS);
+                        const cx = M + col * (CHK_W + 8);
+                        const cy = Y + row * 16;
+
+                        // Card bg
+                        doc.setFillColor(248, 250, 252);
+                        doc.roundedRect(cx, cy, CHK_W, 13, 1.5, 1.5, 'F');
+
+                        // Left strip
+                        doc.setFillColor(cfg.accentR, cfg.accentG, cfg.accentB);
+                        doc.roundedRect(cx, cy, 3, 13, 0.5, 0.5, 'F');
+
+                        // Card border
+                        doc.setDrawColor(220, 230, 240);
+                        doc.setLineWidth(0.2);
+                        doc.roundedRect(cx, cy, CHK_W, 13, 1.5, 1.5, 'S');
+
+                        // Checkbox outline
+                        doc.setDrawColor(cfg.accentR, cfg.accentG, cfg.accentB);
+                        doc.setLineWidth(0.4);
+                        doc.roundedRect(cx + 6, cy + 3, 7, 7, 0.8, 0.8, 'S');
+
+                        // Text
+                        doc.setFont('helvetica', 'bold');
+                        doc.setFontSize(5.5);
+                        doc.setTextColor(cfg.accentR, cfg.accentG, cfg.accentB);
+                        doc.text(chk.cat, cx + 16, cy + 6);
+
+                        doc.setFont('helvetica', 'normal');
+                        doc.setFontSize(6.5);
+                        doc.setTextColor(20, 30, 50);
+                        doc.text(chk.item, cx + 16, cy + 10.5, { maxWidth: CHK_W - 20 });
+                    });
+
+                    Y += Math.ceil(checklistItems.length / CHK_COLS) * 16 + 4;
+                }
             }
-
-            doc.setFont('helvetica', 'bold');
-            doc.setFontSize(10);
-            doc.setTextColor(12, 18, 35);
-            doc.text(safe('CHECKLIST DE VALIDATION HSE AVANT EXECUTION'), M, Y + 5);
-            doc.setFillColor(cfg.accentR, cfg.accentG, cfg.accentB);
-            doc.rect(M, Y + 8, 52, 1.5, 'F');
-            Y += 18;
-
-            const checklistItems = [
-                { item: safe('Permis de travail dument rempli et signe par toutes les parties prenantes'), cat: safe('DOCUMENTATION') },
-                { item: safe('Analyse des risques (JSA/AHA) realisee et communiquee a l\'equipe'), cat: safe('ANALYSE RISQUES') },
-                { item: safe('Equipements de Protection Individuelle (EPI) specifiques verifies'), cat: safe('EPI') },
-                { item: safe('Mise en securite / Consignation effectuee (LOTO) avant demarrage'), cat: safe('CONSIGNATION') },
-                { item: safe('Outillage et equipements inspectes et declares conformes'), cat: safe('INSPECTION') },
-                { item: safe('Zone de travail balisee, securisee et degagee de tout obstacle'), cat: safe('ZONE DE TRAVAIL') },
-                { item: safe('Superviseur HSE / Surveillant designe, present et identifie'), cat: safe('SUPERVISION') },
-                { item: safe('Procedures d\'urgence et d\'evacuation connues de tout le personnel'), cat: safe('URGENCE') }
-            ];
-
-            if (permitKey === 'permisPenetration') {
-                checklistItems.push({ item: safe('Mesure d\'oxygene et detection de gaz realisees et conformes'), cat: safe('ATMOSPHERE') });
-                checklistItems.push({ item: safe('Ventilation forcee et equipements de sauvetage prets a l\'emploi'), cat: safe('SAUVETAGE') });
-            } else if (permitKey === 'permisTravailHauteur') {
-                checklistItems.push({ item: safe('Harnais de securite inspectes et points d\'ancrage fiables valides'), cat: safe('ANTI-CHUTE') });
-                checklistItems.push({ item: safe('Echafaudages dument receptionnes (tag vert)'), cat: safe('ACCES SECURISE') });
-            } else if (permitKey === 'permisFeu') {
-                checklistItems.push({ item: safe('Environnement degage de tout combustible et protege par baches ignifugees'), cat: safe('PREVENTION INCENDIE') });
-                checklistItems.push({ item: safe('Extincteurs adaptes a portee de main et surveillant etincelles designe'), cat: safe('EXTINCTION') });
-            } else if (permitKey === 'permisLevage') {
-                checklistItems.push({ item: safe('Elingues, manilles et apparaux de levage inspectes et certifies conformes'), cat: safe('MANUTENTION') });
-                checklistItems.push({ item: safe('Perimetre balise et cheminement valide (aucun survol de personnel)'), cat: safe('ZONE D\'EXCLUSION') });
-            } else if (permitKey === 'permisExcavation') {
-                checklistItems.push({ item: safe('Sondage, detection et marquage des reseaux enterres effectues'), cat: safe('RESEAUX SOUTERRAINS') });
-                checklistItems.push({ item: safe('Blindage, talutage ou etaiement mis en place pour prevenir les eboulements'), cat: safe('STABILITE DU SOL') });
-            }
-
-            const CHK_COLS = 2;
-            const CHK_W = (PW - M * 2 - 8) / CHK_COLS;
-
-            checklistItems.forEach((chk, i) => {
-                const col = i % CHK_COLS;
-                const row = Math.floor(i / CHK_COLS);
-                const cx = M + col * (CHK_W + 8);
-                const cy = Y + row * 16;
-
-                // Card bg
-                doc.setFillColor(248, 250, 252);
-                doc.roundedRect(cx, cy, CHK_W, 13, 1.5, 1.5, 'F');
-                
-                // Left strip
-                doc.setFillColor(cfg.accentR, cfg.accentG, cfg.accentB);
-                doc.roundedRect(cx, cy, 3, 13, 0.5, 0.5, 'F');
-
-                // Card border
-                doc.setDrawColor(220, 230, 240);
-                doc.setLineWidth(0.2);
-                doc.roundedRect(cx, cy, CHK_W, 13, 1.5, 1.5, 'S');
-
-                // Checkbox outline
-                doc.setDrawColor(cfg.accentR, cfg.accentG, cfg.accentB);
-                doc.setLineWidth(0.4);
-                doc.roundedRect(cx + 6, cy + 3, 7, 7, 0.8, 0.8, 'S');
-
-                // Text
-                doc.setFont('helvetica', 'bold');
-                doc.setFontSize(5.5);
-                doc.setTextColor(cfg.accentR, cfg.accentG, cfg.accentB);
-                doc.text(chk.cat, cx + 16, cy + 6);
-
-                doc.setFont('helvetica', 'normal');
-                doc.setFontSize(6.5);
-                doc.setTextColor(20, 30, 50);
-                doc.text(chk.item, cx + 16, cy + 10.5, { maxWidth: CHK_W - 20 });
-            });
-
-            Y += Math.ceil(checklistItems.length / CHK_COLS) * 16 + 4;
 
             // ── FOOTERS + PAGE NUMBERS ──────────────────────────────────────
             addFooter(doc, PW, PH, M, cfg);

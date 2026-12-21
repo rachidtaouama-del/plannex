@@ -15,7 +15,7 @@ export interface PDRItem {
   readiness: number; // 0 or 1
   dueDate: string | null;
   comment?: string;
-  status?: 'Awaiting Process' | 'Active Tenders' | 'Inventory Assets';
+  status?: string;
   criticity?: number; // 0 = standard, 1 = critical
 }
 
@@ -123,9 +123,15 @@ export interface SchedulingTaskData extends Record<string, any> {
     isGarbage?: boolean;
   };
 
-  // Cost Control Fields
+  // Cost Control & Location Fields
   ZONE?: string;
   COMPANY?: string;
+  Unite?: string;
+  QT?: number;
+  "Prix U"?: number;
+  "Additional Cost"?: number;
+  Latitude?: number | null;
+  Longitude?: number | null;
   "PRICE FOR HH"?: number;
   "MANUAL PRICE"?: number;
   "Scaffolding manual Price"?: number;
@@ -134,10 +140,14 @@ export interface SchedulingTaskData extends Record<string, any> {
   "PDR COST"?: number;
   "TOTAL TASK COST"?: number;
 
-  // New multi-sheet domain fields (populated by OT linking)
+  // Direct pricing & location fields (DATA sheet)
   "POSTE NUMBER"?: number | string;
+  Unite?: string;
   QT?: number;
+  "Prix U"?: number;
   "Additional Cost"?: number;
+  Latitude?: number | null;
+  Longitude?: number | null;
   "POSTE DESCRIPTION"?: string;
   "COST_TYPE"?: 'HH' | 'QT' | string; // 'HH' = Heures-Homme × Price U, 'QT' = QT × Price U
   "TASK_COST"?: number;      // (HH or QT) × Price U + Additional Cost
@@ -214,23 +224,29 @@ export interface ScaffoldingRecord {
   OT: string;
   company: string;
   readiness: number; // 1 = ready, 0 = not ready
-  posteNumber: number | string;
+  unite?: string;
+  posteNumber?: number | string;
   posteDescription?: string;
   QT: number;
-  totalPrice?: number; // calculated or from sheet
+  priceU?: number;
+  additionalCost?: number;
+  totalPrice?: number; // (QT * priceU) + additionalCost
   comment?: string;
 }
 
 export interface HandlingRecord {
   OT: string;
   company: string;
-  handlingType: string;
+  handlingType: string; // custom free-text equipment/engine type
   readiness: number; // 1 = ready, 0 = not ready
-  posteNumber: number | string;
+  unite?: string;
+  posteNumber?: number | string;
   posteDescription?: string;
-  hours: number;
+  QT?: number;
+  hours?: number; // legacy fallback
+  priceU?: number;
   additionalCost: number;
-  totalPrice?: number; // calculated or from sheet
+  totalPrice?: number; // (QT * priceU) + additionalCost
   comment?: string;
 }
 
@@ -293,10 +309,17 @@ export interface Task {
   maintenanceType?: string;
   multiDisciplineId?: string;
   pdrItems?: PDRItem[]; // Attached spare parts
+  permitRecords?: PermitRecord[]; // Attached dynamic permits
 
-  // Cost Control Fields
+  // Cost Control & Location Fields
   ZONE?: string;
   COMPANY?: string;
+  Unite?: string;
+  QT?: number;
+  "Prix U"?: number;
+  "Additional Cost"?: number;
+  Latitude?: number | null;
+  Longitude?: number | null;
   "PRICE FOR HH"?: number;
   "MANUAL PRICE"?: number;
   "Scaffolding manual Price"?: number;
