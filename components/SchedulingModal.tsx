@@ -5,7 +5,13 @@ import { TaskSelector } from './TaskSelector';
 import { AllTeamsStatusModal } from './AllTeamsStatusModal';
 import { TasksForGapModal } from './TasksForGapModal';
 import { TeamTasksModal } from './TeamTasksModal';
-import { MultiShiftModal, type ShiftBlock } from './MultiShiftModal';
+import { MultiShiftModal, type ShiftBlock, type MultiShiftTaskInput } from './MultiShiftModal';
+import {
+    buildRegularDailyBlocks,
+    getAllTeamsForDiscipline,
+    getRotationTeamCount,
+    getTeamBusyIntervals,
+} from '../services/teamAvailabilityEngine';
 
 interface SchedulingModalProps {
     isOpen: boolean;
@@ -18,7 +24,10 @@ interface SchedulingModalProps {
         relation: 'FS' | 'SS';
         isCritical: boolean;
         teamTags: Record<string, string[]>;
-        shiftBlocks?: ShiftBlock[]; // multi-shift rotation data
+        executionMode?: '24H' | 'SHIFT';
+        workDayStart?: string;
+        shiftBlocks?: ShiftBlock[]; // legacy single-task shift blocks
+        shiftBlocksByTaskId?: Record<number, ShiftBlock[]>; // multi-task per-task shift blocks
     }) => void;
     allTasks: SchedulingTaskData[];
     scheduledTasks: SchedulingTaskData[];
@@ -31,6 +40,7 @@ interface SchedulingModalProps {
     availableTags: string[];
     shutdownStart?: string;
     shutdownEnd?: string;
+    lastScheduledTaskId?: number | null;
 }
 
 const TabButton: React.FC<{ active: boolean; onClick: () => void; children: React.ReactNode; disabled?: boolean }> = ({ active, onClick, children, disabled }) => (
@@ -170,11 +180,15 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
     isOpen, onClose, onApply, allTasks, scheduledTasks, selectedTasks,
     defaultStartDate, autoStartDate, defaultMaxHours, shiftStartTime = '07:00',
     lastTasksByTeam, availableTags,
-    shutdownStart, shutdownEnd,
+    shutdownStart, shutdownEnd, lastScheduledTaskId = null,
 }) => {
     const [teamAssignments, setTeamAssignments] = useState<Record<string, string>>({});
+    const [customNewTeamNames, setCustomNewTeamNames] = useState<Record<string, string>>({});
     const [teamTags, setTeamTags] = useState<Record<string, string[]>>({});
     const [maxHours, setMaxHours] = useState(8.0);
+    const [executionMode, setExecutionMode] = useState<'24H' | 'SHIFT'>('SHIFT');
+    const [workDayStart, setWorkDayStart] = useState(shiftStartTime || '08:00');
+    const [isWorkDayStartManual, setIsWorkDayStartManual] = useState(false);
     const [manualStartDate, setManualStartDate] = useState('');
     const [predecessorIds, setPredecessorIds] = useState<number[]>([]);
     const [relation, setRelation] = useState<'FS' | 'SS'>('FS');
@@ -192,15 +206,10 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
     // State for viewing team tasks
     const [viewingTeamTasksData, setViewingTeamTasksData] = useState<{ name: string; tasks: SchedulingTaskData[] } | null>(null);
 
-    // Multi-shift modal state
+    // Multi-shift modal state (supports 1 or multiple selected tasks in SS or FS)
     const [multiShiftContext, setMultiShiftContext] = useState<{
-        taskName: string;
-        discipline: string;
-        taskDuration: number;
-        taskManpower: number;
-        taskStartDate: Date;
+        tasks: MultiShiftTaskInput[];
         pendingStartDate: string;
-        existingTeams: string[];
     } | null>(null);
 
     const involvedDisciplines = useMemo(() => {
@@ -219,53 +228,37 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
 
     const existingTeamsByDiscipline = useMemo(() => {
         const teams: Record<string, string[]> = {};
+        involvedDisciplines.forEach(d => {
+            teams[d] = getAllTeamsForDiscipline(scheduledTasks, d);
+        });
         scheduledTasks.forEach(task => {
-            if (task.isScheduled && task.DISCIPLINE && task["TYPE D'EQUIPE"]) {
-                if (!teams[task.DISCIPLINE]) {
-                    teams[task.DISCIPLINE] = [];
-                }
-                if (!teams[task.DISCIPLINE].includes(task["TYPE D'EQUIPE"])) {
-                    teams[task.DISCIPLINE].push(task["TYPE D'EQUIPE"]);
-                }
-            }
-            if (task.isScheduled && task.DISCIPLINE && task.shiftAssignments) {
-                if (!teams[task.DISCIPLINE]) {
-                    teams[task.DISCIPLINE] = [];
-                }
-                task.shiftAssignments.forEach(shift => {
-                    if (shift.teamType && !teams[task.DISCIPLINE].includes(shift.teamType)) {
-                        teams[task.DISCIPLINE].push(shift.teamType);
-                    }
-                });
+            if (!task.isScheduled || !task.DISCIPLINE) return;
+            if (!teams[task.DISCIPLINE]) {
+                teams[task.DISCIPLINE] = getAllTeamsForDiscipline(scheduledTasks, task.DISCIPLINE);
             }
         });
-        // Sort the teams numerically if possible
-        for (const discipline in teams) {
-            teams[discipline].sort((a, b) => {
-                const numA = parseInt(a.replace(/[^0-9]/g, ''), 10);
-                const numB = parseInt(b.replace(/[^0-9]/g, ''), 10);
-                if (!isNaN(numA) && !isNaN(numB)) {
-                    return numA - numB;
-                }
-                return a.localeCompare(b);
-            });
-        }
         return teams;
-    }, [scheduledTasks]);
+    }, [scheduledTasks, involvedDisciplines]);
 
     useEffect(() => {
         if (isOpen) {
             const baseDate = defaultStartDate ? new Date(defaultStartDate) : new Date();
             if (!defaultStartDate) {
-                baseDate.setHours(9, 0, 0, 0);
+                baseDate.setHours(8, 0, 0, 0);
             }
+            const defaultHH = String(baseDate.getHours()).padStart(2, '0');
+            const defaultMM = String(baseDate.getMinutes()).padStart(2, '0');
             baseDate.setMinutes(baseDate.getMinutes() - baseDate.getTimezoneOffset());
             setManualStartDate(baseDate.toISOString().slice(0, 16));
 
             if (autoStartDate) setSchedulingMode('dependency');
             else setSchedulingMode('manual');
 
-            setMaxHours(defaultMaxHours);
+            setMaxHours(defaultMaxHours > 0 ? defaultMaxHours : 8);
+            const has24HTask = selectedTasks.some(t => t.mode === '24H');
+            setExecutionMode(has24HTask ? '24H' : 'SHIFT');
+            setWorkDayStart(defaultStartDate ? `${defaultHH}:${defaultMM}` : (shiftStartTime || '08:00'));
+            setIsWorkDayStartManual(false);
             setPredecessorIds([]);
             setRelation('FS');
             setIsCritical(false);
@@ -277,9 +270,10 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
                 return acc;
             }, {} as Record<string, string>);
             setTeamAssignments(initialAssignments);
+            setCustomNewTeamNames({});
             setTeamTags({}); // Reset tags
         }
-    }, [isOpen, defaultStartDate, autoStartDate, defaultMaxHours, involvedDisciplines]);
+    }, [isOpen, defaultStartDate, autoStartDate, defaultMaxHours, shiftStartTime, involvedDisciplines, selectedTasks]);
 
     const effectiveStartDate = useMemo(() => {
         switch (schedulingMode) {
@@ -302,6 +296,17 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
             default: return null;
         }
     }, [schedulingMode, autoStartDate, manualStartDate, predecessorIds, allTasks]);
+
+    // Auto-align workDayStart to effectiveStartDate's HH:MM unless user manually overrode it
+    useEffect(() => {
+        if (!isOpen || isWorkDayStartManual || !effectiveStartDate) return;
+        const d = new Date(effectiveStartDate);
+        if (!isNaN(d.getTime())) {
+            const hh = String(d.getHours()).padStart(2, '0');
+            const mm = String(d.getMinutes()).padStart(2, '0');
+            setWorkDayStart(`${hh}:${mm}`);
+        }
+    }, [isOpen, isWorkDayStartManual, effectiveStartDate]);
 
     // Calculate Projected Dates for Preview (Detailed per task)
     // Also derive the full time range for availability check
@@ -350,8 +355,23 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
             if (teamCursors[discipline] === undefined) return;
 
             // Task starts at the later of: Global Cursor (from previous task in sequence) OR Team Availability
-            const startTime = Math.max(globalCursor, teamCursors[discipline]);
-            const endTime = startTime + task.DUREE * 3600000;
+            let startTime = Math.max(globalCursor, teamCursors[discipline]);
+            let endTime = startTime + task.DUREE * 3600000;
+
+            if (executionMode === 'SHIFT' && maxHours > 0 && task.DUREE > maxHours) {
+                const dailyBlocks = buildRegularDailyBlocks(
+                    new Date(startTime),
+                    task.DUREE,
+                    maxHours,
+                    workDayStart,
+                    teamAssignments[discipline] || 'Nouvelle Équipe',
+                    task.EFFECTIF || 1
+                );
+                if (dailyBlocks.length > 0) {
+                    startTime = dailyBlocks[0].startTime.getTime();
+                    endTime = dailyBlocks[dailyBlocks.length - 1].endTime.getTime();
+                }
+            }
 
             if (startTime < minStart) minStart = startTime;
             if (endTime > maxEnd) maxEnd = endTime;
@@ -377,7 +397,7 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
         const range = (minStart !== Infinity && maxEnd !== -Infinity) ? { start: new Date(minStart), end: new Date(maxEnd) } : null;
 
         return { previewDates: info, timeRange: range };
-    }, [involvedDisciplines, teamAssignments, effectiveStartDate, selectedTasks, scheduledTasks, relation]);
+    }, [involvedDisciplines, teamAssignments, effectiveStartDate, selectedTasks, scheduledTasks, relation, executionMode, maxHours, workDayStart]);
 
 
     const teamSchedulingInfo = useMemo(() => {
@@ -386,8 +406,13 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
         const allKnownTeams = new Set<string>();
         lastTasksByTeam.forEach((_, key) => allKnownTeams.add(key));
         scheduledTasks.forEach(task => {
-            if (task.isScheduled && task["TYPE D'EQUIPE"]) {
-                allKnownTeams.add(`${task.DISCIPLINE} ${task["TYPE D'EQUIPE"]}`);
+            if (!task.isScheduled || !task.DISCIPLINE) return;
+            if (task.shiftAssignments && task.shiftAssignments.length > 0) {
+                task.shiftAssignments.forEach(s => {
+                    if (s.teamType) allKnownTeams.add(`${task.DISCIPLINE} ${s.teamType.trim()}`);
+                });
+            } else if (task["TYPE D'EQUIPE"]) {
+                allKnownTeams.add(`${task.DISCIPLINE} ${task["TYPE D'EQUIPE"].trim()}`);
             }
         });
         Object.values(teamAssignments).forEach((teamName, index) => {
@@ -397,46 +422,43 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
             }
         });
 
-        // --- KEY FIX: compute availability for the TARGET day only ---
-        // Parse the shift window for the scheduling date
-        const [shiftH, shiftM] = shiftStartTime.split(':').map(Number);
+        // Parse the target day window (full 24h day so night shifts are caught too)
         const targetDate = effectiveStartDate ? new Date(effectiveStartDate) : new Date();
         const targetDayStart = new Date(targetDate);
-        targetDayStart.setHours(shiftH, shiftM, 0, 0);
-        const targetDayEnd = new Date(targetDayStart.getTime() + maxHours * 3600 * 1000);
+        targetDayStart.setHours(0, 0, 0, 0);
+        const targetDayEnd = new Date(targetDate);
+        targetDayEnd.setHours(23, 59, 59, 999);
 
         allKnownTeams.forEach(fullTeamName => {
-            const teamTasks = scheduledTasks.filter(t => t.isScheduled && t["TYPE D'EQUIPE"] && `${t.DISCIPLINE} ${t["TYPE D'EQUIPE"]}` === fullTeamName);
+            // Split discipline and teamType accurately
+            const matchedDisc = involvedDisciplines.find(d => fullTeamName.startsWith(`${d} `));
+            const disc = matchedDisc || fullTeamName.split(' ')[0];
+            const teamOnly = fullTeamName.substring(disc.length + 1);
 
-            // Sum only hours that overlap the target day's shift window
-            const hoursOnTargetDay = teamTasks
-                .filter(t => t['START DATE'] && t['END DATE'])
-                .reduce((sum, task) => {
-                    const tStart = task['START DATE']!.getTime();
-                    const tEnd = task['END DATE']!.getTime();
-                    const winStart = targetDayStart.getTime();
-                    const winEnd = targetDayEnd.getTime();
-                    const overlapMs = Math.max(0, Math.min(tEnd, winEnd) - Math.max(tStart, winStart));
-                    return sum + overlapMs / 3_600_000;
-                }, 0);
+            const intervals = getTeamBusyIntervals(scheduledTasks, disc, teamOnly);
+
+            const hoursOnTargetDay = intervals.reduce((sum, iv) => {
+                const overlapMs = Math.max(0, Math.min(iv.end.getTime(), targetDayEnd.getTime()) - Math.max(iv.start.getTime(), targetDayStart.getTime()));
+                return sum + overlapMs / 3_600_000;
+            }, 0);
 
             const availability = Math.max(0, maxHours - hoursOnTargetDay);
-            const manpower = teamTasks.length > 0 ? Math.max(...teamTasks.map(t => t.EFFECTIF)) : 0;
+            const manpower = intervals.length > 0 ? Math.max(...intervals.map(i => i.manpower)) : 0;
 
-            const sortedTeamTasks = teamTasks.sort((a, b) => (a['START DATE']?.getTime() || 0) - (b['START DATE']?.getTime() || 0));
+            const teamTaskIds = new Set(intervals.map(i => i.taskId));
+            const teamTasks = scheduledTasks.filter(t => teamTaskIds.has(t.id));
+
             const gaps: { start: Date; end: Date; duration: number }[] = [];
-            for (let i = 0; i < sortedTeamTasks.length - 1; i++) {
-                const currentTaskEnd = sortedTeamTasks[i]['END DATE'];
-                const nextTaskStart = sortedTeamTasks[i + 1]['START DATE'];
-                if (currentTaskEnd && nextTaskStart) {
-                    const gapMillis = nextTaskStart.getTime() - currentTaskEnd.getTime();
-                    if (gapMillis > 5 * 60 * 1000) {
-                        gaps.push({
-                            start: currentTaskEnd,
-                            end: nextTaskStart,
-                            duration: gapMillis / (1000 * 3600),
-                        });
-                    }
+            for (let i = 0; i < intervals.length - 1; i++) {
+                const currentEnd = intervals[i].end;
+                const nextStart = intervals[i + 1].start;
+                const gapMillis = nextStart.getTime() - currentEnd.getTime();
+                if (gapMillis > 5 * 60 * 1000) {
+                    gaps.push({
+                        start: currentEnd,
+                        end: nextStart,
+                        duration: gapMillis / (1000 * 3600),
+                    });
                 }
             }
 
@@ -444,7 +466,7 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
         });
 
         return info;
-    }, [scheduledTasks, maxHours, shiftStartTime, effectiveStartDate, lastTasksByTeam, teamAssignments, involvedDisciplines]);
+    }, [scheduledTasks, maxHours, effectiveStartDate, lastTasksByTeam, teamAssignments, involvedDisciplines]);
 
     const potentialPredecessors = useMemo(() => {
         // A predecessor must be a task that is already scheduled.
@@ -454,6 +476,15 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
     const selectedPredecessors = useMemo(() => {
         return allTasks.filter(t => predecessorIds.includes(t.id));
     }, [allTasks, predecessorIds]);
+
+    const lastAddedPredecessor = useMemo(() => {
+        if (scheduledTasks.length === 0) return null;
+        if (lastScheduledTaskId !== null && lastScheduledTaskId !== undefined) {
+            const exact = scheduledTasks.find(t => t.id === lastScheduledTaskId);
+            if (exact) return exact;
+        }
+        return scheduledTasks[scheduledTasks.length - 1] || null;
+    }, [scheduledTasks, lastScheduledTaskId]);
 
 
     if (!isOpen) return null;
@@ -477,16 +508,34 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
         });
     };
 
-    const doApply = (finalStartDate: string, shiftBlocks?: ShiftBlock[]) => {
+    const doApply = (
+        finalStartDate: string,
+        shiftBlocks?: ShiftBlock[],
+        overrideMode?: '24H' | 'SHIFT',
+        overrideTeamAssignments?: Record<string, string>,
+        shiftBlocksByTaskId?: Record<number, ShiftBlock[]>
+    ) => {
+        const rawAssignments = overrideTeamAssignments || teamAssignments;
+        const resolvedAssignments: Record<string, string> = {};
+        Object.entries(rawAssignments).forEach(([disc, val]) => {
+            if (val === 'Nouvelle Équipe' && customNewTeamNames[disc]?.trim()) {
+                resolvedAssignments[disc] = customNewTeamNames[disc].trim();
+            } else {
+                resolvedAssignments[disc] = val;
+            }
+        });
         onApply({
-            teamAssignments,
+            teamAssignments: resolvedAssignments,
             maxHours,
             startDate: finalStartDate,
             predecessorIds: schedulingMode === 'dependency' ? predecessorIds : [],
             relation,
             isCritical,
             teamTags,
+            executionMode: overrideMode || executionMode,
+            workDayStart,
             shiftBlocks,
+            shiftBlocksByTaskId,
         });
     };
 
@@ -505,30 +554,48 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
             case 'dependency': finalStartDate = effectiveStartDate || new Date().toISOString(); break;
         }
 
-        // ── Long Task Detection ───────────────────────────────────────────
-        // If any selected task has duration > shiftDuration → open MultiShiftModal
-        const longTask = maxHours > 0
-            ? selectedTasks.find(t => t.DUREE > maxHours)
-            : null;
+        // ── CASE 1 (24H / Continu): Open MultiShiftModal for ALL selected tasks when any task > maxHours ──
+        const hasLongTask = executionMode === '24H' && maxHours > 0
+            && selectedTasks.some(t => t.DUREE > maxHours);
 
-
-        if (longTask) {
-            const discipline = longTask.DISCIPLINE || involvedDisciplines[0] || '';
-            const existingT = existingTeamsByDiscipline[discipline] || [];
-            setMultiShiftContext({
-                taskName: longTask['GLOBAL TASKS'] || `Tâche #${longTask.id}`,
-                discipline,
-                taskDuration: longTask.DUREE,
-                taskManpower: longTask.EFFECTIF || 1,
-                taskStartDate: finalStartDate ? new Date(finalStartDate) : new Date(),
-                pendingStartDate: finalStartDate,
-                existingTeams: existingT,
+        if (hasLongTask) {
+            const baseStart = finalStartDate ? new Date(finalStartDate) : new Date();
+            const sortedSelected = [...selectedTasks].sort((a, b) =>
+                (a.predecessor?.includes(b.id) ? 1 : b.predecessor?.includes(a.id) ? -1 : 0)
+            );
+            let cursorMs = baseStart.getTime();
+            const taskEndMap = new Map<number, number>();
+            const multiInputs: MultiShiftTaskInput[] = sortedSelected.map(t => {
+                let startMs = relation === 'SS' ? baseStart.getTime() : cursorMs;
+                // Respect internal predecessor within selection if any
+                (t.predecessor || []).forEach(pid => {
+                    const pEnd = taskEndMap.get(pid);
+                    if (pEnd && pEnd > startMs) startMs = pEnd;
+                });
+                const endMs = startMs + (t.DUREE || 0) * 3_600_000;
+                taskEndMap.set(t.id, endMs);
+                if (relation === 'FS') {
+                    cursorMs = endMs;
+                }
+                return {
+                    taskId: t.id,
+                    taskName: t['GLOBAL TASKS'] || `Tâche #${t.id}`,
+                    discipline: t.DISCIPLINE || involvedDisciplines[0] || '',
+                    taskDuration: t.DUREE || 0,
+                    taskManpower: t.EFFECTIF || 1,
+                    taskStartDate: new Date(startMs),
+                };
             });
-            return; // do NOT apply yet — wait for user to confirm in MultiShiftModal
-        }
-        // ──────────────────────────────────────────────────────────────────
 
-        doApply(finalStartDate);
+            setMultiShiftContext({
+                tasks: multiInputs,
+                pendingStartDate: finalStartDate,
+            });
+            return; // wait for user to confirm rotation slots in MultiShiftModal
+        }
+
+        // ── CASE 2 (Régulier / Journalier) or Short 24H task ──
+        doApply(finalStartDate, undefined, executionMode);
     };
 
     const handleShowTasksForGap = (duration: number, discipline: string) => {
@@ -558,27 +625,32 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
             <MultiShiftModal
                 isOpen={!!multiShiftContext}
                 onClose={() => setMultiShiftContext(null)}
-                taskName={multiShiftContext?.taskName || ''}
-                taskDuration={multiShiftContext?.taskDuration || 0}
-                taskManpower={multiShiftContext?.taskManpower || 1}
-                discipline={multiShiftContext?.discipline || ''}
+                tasks={multiShiftContext?.tasks || []}
+                relation={relation}
                 shiftDuration={maxHours || 12}
-                shiftStartTime={shiftStartTime}
-                taskStartDate={multiShiftContext?.taskStartDate || new Date()}
-                existingTeams={multiShiftContext?.existingTeams || []}
-                onApplyMultiShift={(shifts: ShiftBlock[]) => {
+                shiftStartTime={workDayStart}
+                scheduledTasks={scheduledTasks}
+                excludeTaskIds={selectedTasks.map(t => t.id)}
+                shutdownStart={shutdownStart}
+                shutdownEnd={shutdownEnd}
+                onApplyMultiShift={(shiftsByTaskId: Record<number, ShiftBlock[]>) => {
                     const pendingDate = multiShiftContext?.pendingStartDate || '';
-                    // Set team assignment for the discipline to the first shift's team
-                    if (multiShiftContext?.discipline && shifts.length > 0) {
-                        setTeamAssignments(prev => ({ ...prev, [multiShiftContext.discipline]: shifts[0].teamType }));
-                    }
+                    const nextAssignments = { ...teamAssignments };
+                    (multiShiftContext?.tasks || []).forEach(t => {
+                        const tShifts = shiftsByTaskId[t.taskId];
+                        if (t.discipline && tShifts && tShifts.length > 0) {
+                            nextAssignments[t.discipline] = tShifts[0].teamType;
+                        }
+                    });
+                    setTeamAssignments(nextAssignments);
                     setMultiShiftContext(null);
-                    doApply(pendingDate, shifts);
+                    doApply(pendingDate, undefined, '24H', nextAssignments, shiftsByTaskId);
                 }}
                 onKeepSingleTeam={() => {
                     const pendingDate = multiShiftContext?.pendingStartDate || '';
                     setMultiShiftContext(null);
-                    doApply(pendingDate, []);
+                    setExecutionMode('SHIFT');
+                    doApply(pendingDate, undefined, 'SHIFT');
                 }}
             />
 
@@ -814,6 +886,15 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
                                                         return <option key={team} value={team} style={{ backgroundColor: '#0f1629', color: '#e2e8f0' }}>{label}</option>;
                                                     })}
                                                 </select>
+                                                {assignment === 'Nouvelle Équipe' && (
+                                                    <input
+                                                        type="text"
+                                                        value={customNewTeamNames[discipline] || ''}
+                                                        onChange={e => setCustomNewTeamNames(prev => ({ ...prev, [discipline]: e.target.value }))}
+                                                        placeholder="Nom de la nouvelle équipe (ex: EXP 1, FUM 1...) — vide = auto"
+                                                        className="w-full bg-slate-900/80 border border-emerald-500/30 rounded-xl px-3 py-2 text-xs font-bold text-white placeholder-slate-500 focus:ring-1 focus:ring-emerald-500 focus:border-emerald-400 focus:outline-none transition-all"
+                                                    />
+                                                )}
                                                 <TagInput
                                                     tags={currentDisciplineTags}
                                                     onAddTag={(tag) => handleAddTag(discipline, tag)}
@@ -898,25 +979,115 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
                         </div>
                     </div>
 
-                    {/* ── MAX HOURS ────────────────────────────────────────── */}
+                    {/* ── RÉGIME D'EXÉCUTION & MAX HEURES ─────────────────── */}
                     <div className="rounded-2xl border border-white/[0.07] overflow-hidden">
-                        <div className="flex items-center gap-3 px-4 py-3 bg-white/[0.03] border-b border-white/[0.06]">
-                            <div className="w-6 h-6 rounded-lg bg-indigo-500/20 flex items-center justify-center">
-                                <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                                </svg>
+                        <div className="flex items-center justify-between gap-3 px-4 py-3 bg-white/[0.03] border-b border-white/[0.06]">
+                            <div className="flex items-center gap-3">
+                                <div className="w-6 h-6 rounded-lg bg-indigo-500/20 flex items-center justify-center">
+                                    <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                        <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                    </svg>
+                                </div>
+                                <span className="text-sm font-semibold text-slate-200">Régime de Travail & Heures Max</span>
                             </div>
-                            <span className="text-sm font-semibold text-slate-200">Max Heures/Jour (par équipe)</span>
-                            <span className="ml-auto text-sm font-bold text-indigo-300 bg-indigo-500/10 px-3 py-0.5 rounded-lg border border-indigo-500/20">{maxHours}h</span>
+                            <span className={`text-xs font-black px-3 py-1 rounded-lg border ${executionMode === '24H' ? 'text-indigo-300 bg-indigo-500/15 border-indigo-500/30' : 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30'}`}>
+                                {executionMode === '24H'
+                                    ? `🔄 24H · ${getRotationTeamCount(maxHours)} équipe(s) × ${maxHours}h`
+                                    : `☀️ Régulier · 1 équipe × ${maxHours}h/jour`}
+                            </span>
                         </div>
-                        <div className="px-4 py-3">
-                            <input
-                                type="number"
-                                step="0.1"
-                                value={maxHours}
-                                readOnly
-                                className="w-full bg-white/[0.04] border border-white/[0.08] rounded-xl px-3 py-2.5 text-slate-400 cursor-not-allowed text-sm"
-                            />
+                        <div className="p-4 space-y-4">
+                            {/* Mode Toggle */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <button
+                                    type="button"
+                                    onClick={() => setExecutionMode('SHIFT')}
+                                    className={`text-left p-3.5 rounded-xl border transition-all ${executionMode === 'SHIFT'
+                                        ? 'bg-emerald-500/15 border-emerald-500/40 text-white shadow-[0_0_16px_rgba(16,185,129,0.12)]'
+                                        : 'bg-white/[0.02] border-white/[0.07] text-slate-400 hover:bg-white/[0.05]'
+                                        }`}
+                                >
+                                    <div className="flex items-center justify-between mb-1">
+                                        <span className="text-xs font-black uppercase tracking-wider text-emerald-300">☀️ Régulier (Journalier)</span>
+                                        {executionMode === 'SHIFT' && <span className="text-[10px] font-black text-emerald-400">ACTIF</span>}
+                                    </div>
+                                    <p className="text-[11px] text-slate-400 leading-snug">
+                                        1 équipe travaille <span className="text-white font-bold">{maxHours}h/jour</span> chaque jour (7j/7) jusqu'à finir la tâche.
+                                    </p>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={() => setExecutionMode('24H')}
+                                    className={`text-left p-3.5 rounded-xl border transition-all ${executionMode === '24H'
+                                        ? 'bg-indigo-500/15 border-indigo-500/40 text-white shadow-[0_0_16px_rgba(99,102,241,0.15)]'
+                                        : 'bg-white/[0.02] border-white/[0.07] text-slate-400 hover:bg-white/[0.05]'
+                                        }`}
+                                >
+                                    <div className="flex items-center justify-between mb-1">
+                                        <span className="text-xs font-black uppercase tracking-wider text-indigo-300">🔄 24H / Continu (Alternance)</span>
+                                        {executionMode === '24H' && <span className="text-[10px] font-black text-indigo-400">ACTIF</span>}
+                                    </div>
+                                    <p className="text-[11px] text-slate-400 leading-snug">
+                                        <span className="text-white font-bold">{getRotationTeamCount(maxHours)} équipes</span> se relaient par shifts de <span className="text-white font-bold">{maxHours}h</span> sans interruption (jour + nuit).
+                                    </p>
+                                </button>
+                            </div>
+
+                            {/* Editable Max Hours + Presets + Workday Start */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                                <div>
+                                    <div className="flex items-center justify-between mb-1.5">
+                                        <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                                            {executionMode === '24H' ? 'Max Heures / Shift' : 'Max Heures / Jour'}
+                                        </label>
+                                        <div className="flex items-center gap-1">
+                                            {[8, 10, 12].map(preset => (
+                                                <button
+                                                    key={preset}
+                                                    type="button"
+                                                    onClick={() => setMaxHours(preset)}
+                                                    className={`px-2 py-0.5 rounded-md text-[10px] font-black transition-all ${maxHours === preset
+                                                        ? 'bg-indigo-500 text-white'
+                                                        : 'bg-white/[0.05] text-slate-400 hover:text-white'
+                                                        }`}
+                                                >
+                                                    {preset}h
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                    <input
+                                        type="number"
+                                        min="1"
+                                        max="24"
+                                        step="0.5"
+                                        value={maxHours}
+                                        onChange={e => {
+                                            const v = parseFloat(e.target.value);
+                                            if (!isNaN(v) && v > 0 && v <= 24) setMaxHours(v);
+                                        }}
+                                        className="w-full bg-white/[0.06] border border-white/[0.12] rounded-xl px-3 py-2.5 text-white font-mono font-bold text-sm focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500/50 focus:outline-none"
+                                    />
+                                </div>
+
+                                {executionMode === 'SHIFT' && (
+                                    <div>
+                                        <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                                            Heure Début Journée (Régulier)
+                                        </label>
+                                        <input
+                                            type="time"
+                                            value={workDayStart}
+                                            onChange={e => {
+                                                setIsWorkDayStartManual(true);
+                                                setWorkDayStart(e.target.value || '08:00');
+                                            }}
+                                            className="w-full bg-white/[0.06] border border-white/[0.12] rounded-xl px-3 py-2.5 text-white font-mono font-bold text-sm focus:ring-1 focus:ring-emerald-500 focus:border-emerald-500/50 focus:outline-none"
+                                        />
+                                    </div>
+                                )}
+                            </div>
                         </div>
                     </div>
 
@@ -959,16 +1130,48 @@ export const SchedulingModal: React.FC<SchedulingModalProps> = ({
 
                     {schedulingMode === 'dependency' && (
                         <div className={`rounded-2xl border p-4 transition-all ${predecessorWarning && predecessorIds.length === 0 ? 'border-red-500/50 bg-red-500/[0.04] shadow-[0_0_20px_rgba(239,68,68,0.1)]' : 'border-white/[0.07]'}`}>
-                            <label className="block text-xs font-bold uppercase tracking-wider mb-3">
-                                <span className="text-slate-200">Prédécesseur</span>
-                                <span className="text-red-400 ml-1">*</span>
-                                <span className="text-red-400/80 text-[10px] ml-2 normal-case tracking-normal font-semibold">(Obligatoire)</span>
-                            </label>
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                <label className="block text-xs font-bold uppercase tracking-wider">
+                                    <span className="text-slate-200">Prédécesseur</span>
+                                    <span className="text-red-400 ml-1">*</span>
+                                    <span className="text-red-400/80 text-[10px] ml-2 normal-case tracking-normal font-semibold">(Obligatoire)</span>
+                                </label>
+                                {lastAddedPredecessor && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const isAlreadySelected = predecessorIds.includes(lastAddedPredecessor.id);
+                                            setPredecessorIds(
+                                                isAlreadySelected
+                                                    ? predecessorIds.filter(id => id !== lastAddedPredecessor.id)
+                                                    : [...predecessorIds, lastAddedPredecessor.id]
+                                            );
+                                            setPredecessorWarning(false);
+                                        }}
+                                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[10px] font-black border transition-all active:scale-95 max-w-full ${
+                                            predecessorIds.includes(lastAddedPredecessor.id)
+                                                ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                                                : 'bg-indigo-500/15 hover:bg-indigo-500/30 border-indigo-400/40 text-indigo-300 hover:text-white'
+                                        }`}
+                                        title={`Cliquer pour utiliser la dernière tâche planifiée : ${lastAddedPredecessor['GLOBAL TASKS']}`}
+                                    >
+                                        <span>⚡ Dernière :</span>
+                                        <span className="truncate max-w-[200px]">{lastAddedPredecessor['GLOBAL TASKS']}</span>
+                                        {lastAddedPredecessor['END DATE'] && (
+                                            <span className="font-mono text-[9px] opacity-80 shrink-0">
+                                                ({formatDatePreview(lastAddedPredecessor['END DATE'])})
+                                            </span>
+                                        )}
+                                    </button>
+                                )}
+                            </div>
                             <TaskSelector
                                 tasks={allTasks.filter(t => t.isScheduled)}
                                 selectedIds={predecessorIds}
                                 onChange={(ids) => { setPredecessorIds(ids); if (ids.length > 0) setPredecessorWarning(false); }}
                                 placeholder="Sélectionner les prédécesseurs..."
+                                lastScheduledTaskId={lastAddedPredecessor?.id ?? null}
+                                defaultSort="recent"
                             />
                             {predecessorWarning && predecessorIds.length === 0 && (
                                 <div className="mt-3 flex items-center gap-2 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2.5" style={{ animation: 'modalIn 0.2s ease both' }}>

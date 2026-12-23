@@ -652,7 +652,7 @@ export const ProfessionalGanttChart = forwardRef<GanttHandle, ProfessionalGanttC
                         left: tooltipPos.x + 288 > (typeof window !== 'undefined' ? window.innerWidth : 1920) ? tooltipPos.x - 310 : tooltipPos.x, 
                         top: tooltipPos.y + 200 > (typeof window !== 'undefined' ? window.innerHeight : 1080) ? tooltipPos.y - 210 : tooltipPos.y 
                     }}
-                    className="fixed z-[200] bg-slate-900/98 backdrop-blur-xl border border-white/10 shadow-[0_20px_50px_rgba(0,0,0,0.6)] rounded-2xl p-4 text-xs pointer-events-none w-72 text-slate-200 ring-1 ring-white/10 transition-all duration-75"
+                    className="fixed z-[200] bg-slate-900 border border-white/10 shadow-[0_20px_50px_rgba(0,0,0,0.6)] rounded-2xl p-4 text-xs pointer-events-none w-72 text-slate-200 ring-1 ring-white/10 transition-all duration-75"
                 >
                     <div className="font-black text-white text-[13px] mb-3 tracking-tight flex items-center gap-2">
                         <div className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: hoveredTask.color }}></div>
@@ -669,7 +669,7 @@ export const ProfessionalGanttChart = forwardRef<GanttHandle, ProfessionalGanttC
             )}
 
             {/* Sticky Timeline Header */}
-            <div className={`sticky top-0 z-40 flex border-b ${isDark ? 'bg-[#0a0f1e]/98 border-white/5' : 'bg-white border-slate-200'}`} style={{ height: 48 }}>
+            <div className={`sticky top-0 z-40 flex border-b ${isDark ? 'bg-[#0a0f1e] border-white/5' : 'bg-white border-slate-200'}`} style={{ height: 48 }}>
                 <div
                     className="px-4 flex items-center border-r border-white/5 font-black text-[9px] text-slate-500 uppercase tracking-[0.25em] flex-shrink-0"
                     style={{ width: LEFT_COL }}

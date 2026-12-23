@@ -16,6 +16,7 @@ import { ProjectDashboard } from './ProjectDashboard';
 import { ReadinessDashboard } from './ReadinessDashboard';
 import { MultiSelectDropdown } from './MultiSelectDropdown';
 import { parseSchedulingFile, calculateSchedule } from '../services/schedulingService';
+import { buildRegularDailyBlocks } from '../services/teamAvailabilityEngine';
 import { EditTaskModal } from './EditTaskModal';
 import { AddTaskModal } from './AddTaskModal';
 import { DependencyModal } from './DependencyModal';
@@ -1026,15 +1027,13 @@ const ProcessingHUD: React.FC<{
 
     if (isComplete && stats) {
         return (
-            <div className="fixed inset-0 bg-[#020617]/97 backdrop-blur-3xl z-[100] flex flex-col items-center justify-center font-sans" style={{ animation: 'fadeIn 0.6s ease-out both' }}>
+            <div className="fixed inset-0 bg-[#020617] z-[200] flex flex-col items-center justify-center font-sans" style={{ animation: 'fadeIn 0.35s ease-out both' }}>
                 {/* Grid texture */}
                 <div className="absolute inset-0 bg-[linear-gradient(rgba(16,185,129,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(16,185,129,0.02)_1px,transparent_1px)] bg-[size:48px_48px] pointer-events-none" />
-                {/* Ambient glow */}
-                <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[800px] bg-emerald-500/[0.06] rounded-full blur-[200px] pointer-events-none" />
 
-                <div className="w-full max-w-lg relative z-10" style={{ animation: 'scaleIn 0.5s cubic-bezier(0.34,1.56,0.64,1) 0.15s both' }}>
+                <div className="w-full max-w-lg relative z-10 px-4" style={{ animation: 'scaleIn 0.35s cubic-bezier(0.34,1.56,0.64,1) both' }}>
                     {/* Card */}
-                    <div className="bg-white/[0.025] border border-emerald-500/15 rounded-[3rem] overflow-hidden shadow-[0_0_120px_rgba(16,185,129,0.15),0_40px_80px_rgba(0,0,0,0.6)] backdrop-blur-2xl">
+                    <div className="bg-[#091122] border border-emerald-500/25 rounded-[2.5rem] overflow-hidden shadow-[0_25px_80px_rgba(0,0,0,0.85)]">
                         {/* Top accent */}
                         <div className="h-px bg-gradient-to-r from-transparent via-emerald-400 to-transparent" />
                         {/* Scan texture */}
@@ -1122,7 +1121,7 @@ const ProcessingHUD: React.FC<{
     }
 
     return (
-        <div className="fixed inset-0 bg-black/98 backdrop-blur-3xl z-[100] flex flex-col items-center justify-center font-mono animate-[fadeIn_0.5s_ease-out]">
+        <div className="fixed inset-0 bg-[#020617] z-[200] flex flex-col items-center justify-center font-mono animate-[fadeIn_0.35s_ease-out]">
             <div className="w-full max-w-3xl p-12">
 
                 {/* Visual Scanner Intro */}
@@ -1611,7 +1610,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
     const [redoHistory, setRedoHistory] = useState<SchedulingTaskData[][]>([]);
     const [shutdownParams, setShutdownParams] = useState<ShutdownParams | null>(initialState?.shutdownParams ?? null);
     const [currentFile, setCurrentFile] = useState<File | null>(initialState?.currentFile ?? null);
-    const [dailyDurationLimit, setDailyDurationLimit] = useState(initialState?.dailyDurationLimit ?? 0);
+    const [dailyDurationLimit, setDailyDurationLimit] = useState(initialState?.dailyDurationLimit && initialState.dailyDurationLimit > 0 ? initialState.dailyDurationLimit : 12);
     const [shiftStartTime, setShiftStartTime] = useState(initialState?.shiftStartTime ?? '07:00');
     const [internalEvaluationData, setInternalEvaluationData] = useState<EvaluationData | null>(evaluationData || initialState?.evaluationData || null);
     const [costData, setCostData] = useState<CompanyCost[]>(initialState?.costData ?? []);
@@ -1719,6 +1718,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
     // ----------------
 
     const [selectedTaskIds, setSelectedTaskIds] = useState<number[]>([]);
+    const [lastScheduledTaskId, setLastScheduledTaskId] = useState<number | null>(null);
     const [isSchedulingModalOpen, setIsSchedulingModalOpen] = useState(false);
     const [isTeamTasksModalOpen, setIsTeamTasksModalOpen] = useState(false);
     const [viewingTeam, setViewingTeam] = useState<{ name: string; tasks: SchedulingTaskData[] } | null>(null);
@@ -2888,7 +2888,10 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
         relation: 'FS' | 'SS';
         isCritical: boolean;
         teamTags: Record<string, string[]>;
+        executionMode?: '24H' | 'SHIFT';
+        workDayStart?: string;
         shiftBlocks?: import('./MultiShiftModal').ShiftBlock[];
+        shiftBlocksByTaskId?: Record<number, import('./MultiShiftModal').ShiftBlock[]>;
     }) => {
         const executeScheduling = (resolutions: Record<string, number>) => {
             const harmonizedTasks = tasks.map(task => {
@@ -2937,8 +2940,8 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                         teamAssignmentsByName[discipline] = { name: teamName, number: newTeamCounters[discipline] };
                     } else {
                         teamName = teamAssignments[discipline];
-                        const number = parseInt(teamName.replace(/[^0-9]/g, ''), 10);
-                        teamAssignmentsByName[discipline] = { name: teamName, number };
+                        const parsedNum = parseInt(teamName.replace(/[^0-9]/g, ''), 10);
+                        teamAssignmentsByName[discipline] = { name: teamName, number: isNaN(parsedNum) ? 0 : parsedNum };
                     }
                     if (constraints.teamTags && constraints.teamTags[discipline]) {
                         const fullTeamName = `${discipline} ${teamName}`;
@@ -2971,32 +2974,60 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                             ? Math.max(operationStartTime.getTime(), maxInternalPredEndTime.getTime())
                             : Math.max(sequentialCursor.getTime(), maxInternalPredEndTime.getTime());
 
-                        const currentTaskStartTime = new Date(taskStartTime);
-                        const currentTaskEndTime = new Date(currentTaskStartTime.getTime() + task.DUREE * 3600000);
+                        let currentTaskStartTime = new Date(taskStartTime);
+                        let currentTaskEndTime = new Date(currentTaskStartTime.getTime() + task.DUREE * 3600000);
                         const taskIndex = newTasks.findIndex((t: SchedulingTaskData) => t.id === task.id);
 
                         if (taskIndex !== -1) {
                             const { name, number } = teamAssignmentsByName[discipline];
+                            const perTaskBlocks = constraints.shiftBlocksByTaskId?.[task.id] || constraints.shiftBlocks;
+                            const resolvedMode: '24H' | 'SHIFT' = constraints.executionMode || (perTaskBlocks && perTaskBlocks.length > 0 ? '24H' : 'SHIFT');
 
-                            // Build shiftAssignments for this task if provided, enforcing task's own EFFECTIF
-                            const taskShifts = constraints.shiftBlocks?.filter(
-                                s => s.shiftIndex > 0
-                            ).map(s => ({
-                                ...s,
-                                manpower: task.EFFECTIF || 1
-                            })) || undefined;
+                            let taskShifts: any[] | undefined = undefined;
+                            let finalTeamName = name;
+
+                            if (resolvedMode === '24H' && perTaskBlocks && perTaskBlocks.length > 0) {
+                                // CASE 1: 24H Continuous Alternating Shifts (per-task exact blocks!)
+                                taskShifts = perTaskBlocks
+                                    .filter(s => s.shiftIndex > 0)
+                                    .map(s => ({
+                                        ...s,
+                                        manpower: task.EFFECTIF || 1,
+                                    }));
+                                if (taskShifts.length > 0) {
+                                    currentTaskStartTime = new Date(taskShifts[0].startTime);
+                                    currentTaskEndTime = new Date(taskShifts[taskShifts.length - 1].endTime);
+                                    finalTeamName = taskShifts[0].teamType || name;
+                                }
+                            } else if (resolvedMode === 'SHIFT' && constraints.maxHours > 0 && task.DUREE > constraints.maxHours) {
+                                // CASE 2: Regular Daily Regime (1 team x maxHours/day until finished, 7j/7)
+                                const dailyBlocks = buildRegularDailyBlocks(
+                                    currentTaskStartTime,
+                                    task.DUREE,
+                                    constraints.maxHours,
+                                    constraints.workDayStart || shiftStartTime,
+                                    name,
+                                    task.EFFECTIF || 1
+                                );
+                                if (dailyBlocks.length > 0) {
+                                    taskShifts = dailyBlocks;
+                                    currentTaskStartTime = new Date(dailyBlocks[0].startTime);
+                                    currentTaskEndTime = new Date(dailyBlocks[dailyBlocks.length - 1].endTime);
+                                }
+                            }
 
                             newTasks[taskIndex] = {
                                 ...newTasks[taskIndex],
                                 isScheduled: true,
                                 'MAX HOUR': constraints.maxHours,
                                 predecessor: [...new Set([...(newTasks[taskIndex].predecessor || []), ...constraints.predecessorIds])],
-                                'TYPE D\'EQUIPE': name,
+                                'TYPE D\'EQUIPE': finalTeamName,
                                 'EQUIPE NUMBER': number,
                                 'START DATE': currentTaskStartTime,
                                 'END DATE': currentTaskEndTime,
                                 isKeyEvent: constraints.isCritical,
-                                ...(taskShifts && taskShifts.length > 0 ? { shiftAssignments: taskShifts, mode: '24H' as const } : {}),
+                                mode: resolvedMode,
+                                shiftAssignments: taskShifts && taskShifts.length > 0 ? taskShifts : undefined,
                             };
                         }
 
@@ -3011,6 +3042,13 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                         ...t,
                         'START DATE': t['START DATE'] ? new Date(t['START DATE']) : null,
                         'END DATE': t['END DATE'] ? new Date(t['END DATE']) : null,
+                        shiftAssignments: t.shiftAssignments
+                            ? t.shiftAssignments.map((s: any) => ({
+                                ...s,
+                                startTime: new Date(s.startTime),
+                                endTime: new Date(s.endTime),
+                            }))
+                            : undefined,
                     }))
                 };
             };
@@ -3018,46 +3056,54 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
             const applyChanges = () => {
                 const { hypotheticalTasks } = getHypotheticalTasks();
                 updateTasks(() => hypotheticalTasks);
+                if (selectedTaskIds.length > 0) {
+                    setLastScheduledTaskId(selectedTaskIds[selectedTaskIds.length - 1]);
+                }
                 setSelectedTaskIds([]);
                 setIsSchedulingModalOpen(false);
             };
 
             const checkResourcesAndApply = (hypotheticalTasks: SchedulingTaskData[]) => {
-                const teams: Record<string, SchedulingTaskData[]> = {};
-                hypotheticalTasks.filter(t => t.isScheduled && t["TYPE D'EQUIPE"] && t['START DATE'] && t['END DATE']).forEach(task => {
-                    const fullTeamName = `${task.DISCIPLINE} ${task["TYPE D'EQUIPE"]}`;
-                    if (!teams[fullTeamName]) teams[fullTeamName] = [];
-                    teams[fullTeamName].push(task);
+                const teamWorkloads: Record<string, { byDay: Record<string, number>; limit: number }> = {};
+
+                const addIntervalToTeam = (fullTeamName: string, start: Date, end: Date, limit: number) => {
+                    if (!teamWorkloads[fullTeamName]) teamWorkloads[fullTeamName] = { byDay: {}, limit };
+                    else if (limit > teamWorkloads[fullTeamName].limit) teamWorkloads[fullTeamName].limit = limit;
+
+                    let current = new Date(start);
+                    while (current < end) {
+                        const dayKey = `${current.getFullYear()}-${String(current.getMonth() + 1).padStart(2, '0')}-${String(current.getDate()).padStart(2, '0')}`;
+                        const endOfDay = new Date(current);
+                        endOfDay.setHours(23, 59, 59, 999);
+                        const endForThisDay = Math.min(end.getTime(), endOfDay.getTime() + 1);
+                        const startForThisDay = Math.max(start.getTime(), current.getTime());
+                        if (endForThisDay > startForThisDay) {
+                            const hoursThisDay = (endForThisDay - startForThisDay) / (1000 * 3600);
+                            teamWorkloads[fullTeamName].byDay[dayKey] = (teamWorkloads[fullTeamName].byDay[dayKey] || 0) + hoursThisDay;
+                        }
+                        current.setDate(current.getDate() + 1);
+                        current.setHours(0, 0, 0, 0);
+                    }
+                };
+
+                hypotheticalTasks.filter(t => t.isScheduled && t['START DATE'] && t['END DATE']).forEach(task => {
+                    const taskLimit = Number(task['MAX HOUR']) || dailyDurationLimit || 24;
+                    if (task.shiftAssignments && task.shiftAssignments.length > 0) {
+                        task.shiftAssignments.forEach(s => {
+                            const fullTeamName = `${task.DISCIPLINE} ${s.teamType}`;
+                            addIntervalToTeam(fullTeamName, new Date(s.startTime), new Date(s.endTime), taskLimit);
+                        });
+                    } else if (task["TYPE D'EQUIPE"]) {
+                        const fullTeamName = `${task.DISCIPLINE} ${task["TYPE D'EQUIPE"]}`;
+                        addIntervalToTeam(fullTeamName, new Date(task['START DATE']!), new Date(task['END DATE']!), taskLimit);
+                    }
                 });
 
                 const overloadedTeamNames: string[] = [];
-                Object.keys(teams).forEach(teamName => {
-                    const teamTasks = teams[teamName];
-                    if (!teamTasks) return;
-                    const workloadByDay: Record<string, number> = {};
-                    teamTasks.forEach(task => {
-                        const start = new Date(task['START DATE']!);
-                        const end = new Date(task['END DATE']!);
-                        let current = new Date(start);
-                        while (current < end) {
-                            const dayKey = current.toISOString().split('T')[0];
-                            const endOfDay = new Date(current);
-                            endOfDay.setHours(23, 59, 59, 999);
-                            const endForThisDay = Math.min(end.getTime(), endOfDay.getTime() + 1);
-                            const startForThisDay = Math.max(start.getTime(), current.getTime());
-                            if (endForThisDay > startForThisDay) {
-                                const hoursThisDay = (endForThisDay - startForThisDay) / (1000 * 3600);
-                                workloadByDay[dayKey] = (workloadByDay[dayKey] || 0) + hoursThisDay;
-                            }
-                            current.setDate(current.getDate() + 1);
-                            current.setHours(0, 0, 0, 0);
-                        }
-                    });
-                    const teamIs24H = teamTasks.some(t => t.mode === '24H' || (t.shiftAssignments && t.shiftAssignments.length > 0));
-                    if (dailyDurationLimit > 0 && !teamIs24H && Object.values(workloadByDay).some(hours => hours > dailyDurationLimit)) {
+                Object.entries(teamWorkloads).forEach(([teamName, info]) => {
+                    if (info.limit > 0 && Object.values(info.byDay).some(hours => hours > info.limit + 0.1)) {
                         overloadedTeamNames.push(teamName);
                     }
-
                 });
 
                 if (overloadedTeamNames.length > 0) {
@@ -3971,6 +4017,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 availableTags={tagSuggestions}
                 shutdownStart={shutdownParams?.shutdownStart}
                 shutdownEnd={shutdownParams?.shutdownEnd}
+                lastScheduledTaskId={lastScheduledTaskId}
             />}
 
 
@@ -4322,33 +4369,6 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
             ) : (
                 <main className="p-4 sm:p-6 lg:p-8 flex flex-col gap-8 w-full">
                     <div className="relative w-full">
-                        {dailyDurationLimit <= 0 && (
-                            <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-2xl z-50 rounded-[2.5rem] flex flex-col items-center justify-center text-center p-8 border border-white/5 overflow-hidden">
-                                <div className="absolute inset-0 bg-gradient-to-b from-emerald-500/5 to-transparent pointer-events-none"></div>
-                                <div className="relative">
-                                    <div className="w-24 h-24 bg-emerald-500/10 rounded-3xl flex items-center justify-center border border-emerald-500/20 mb-8 relative group/action active:scale-95 transition-all">
-                                        <div className="absolute inset-0 bg-emerald-500/20 blur-2xl rounded-full animate-pulse"></div>
-                                        <svg xmlns="http://www.w3.org/2000/svg" className="h-10 w-10 text-emerald-400 group-hover:scale-110 transition-transform relative z-10" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                                            <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                                        </svg>
-                                    </div>
-                                    <h3 className="text-4xl font-black text-white mb-4 uppercase italic tracking-tighter">Action Requise</h3>
-                                    <p className="text-slate-400 max-w-sm mx-auto font-medium leading-relaxed mb-10">
-                                        Veuillez définir la <span className="text-emerald-400 font-bold px-1.5 py-0.5 bg-emerald-500/10 rounded border border-emerald-500/20">"Charge max / jour (H)"</span> pour initialiser le moteur d'ordonnancement.
-                                    </p>
-                                    <button
-                                        onClick={scrollToResources}
-                                        className="group relative px-8 py-4 bg-emerald-500 hover:bg-emerald-400 text-black font-black uppercase tracking-[0.2em] italic rounded-2xl transition-all shadow-2xl shadow-emerald-500/40 active:scale-95 overflow-hidden"
-                                    >
-                                        <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/30 to-transparent -translate-x-full group-hover:animate-shimmer"></div>
-                                        <div className="flex items-center gap-3">
-                                            <span>Initialiser</span>
-                                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" className="animate-bounce"><path d="M19 14l-7 7m0 0l-7-7m7 7V3" /></svg>
-                                        </div>
-                                    </button>
-                                </div>
-                            </div>
-                        )}
                         <div className="flex flex-col gap-6 relative">
                             {/* Tactical Filter Control Center */}
                             <div className="bg-slate-900/40 backdrop-blur-2xl p-6 rounded-[2.5rem] border border-white/5 shadow-2xl relative group/filter z-40">

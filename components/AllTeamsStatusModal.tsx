@@ -1,6 +1,7 @@
 
 import React, { useMemo, useState } from 'react';
 import type { SchedulingTaskData } from '../types';
+import { checkTeamAvailabilityForBlocks } from '../services/teamAvailabilityEngine';
 
 interface AllTeamsStatusModalProps {
     isOpen: boolean;
@@ -19,6 +20,14 @@ interface AllTeamsStatusModalProps {
     onSelectTeam?: (discipline: string, teamType: string) => void;
     /** Total hours required to be scheduled per discipline */
     requiredHoursPerDiscipline?: Record<string, number>;
+    /** Rotation mode: enables multi-day slot availability badges & direct Slot 1 / Slot 2 assignment */
+    rotationMode?: {
+        discipline: string;
+        slotCount: number;
+        blocksBySlot: Array<Array<{ shiftIndex: number; startTime: Date; endTime: Date }>>;
+        assignedSlots: string[];
+        onAssignToSlot: (slotIdx: number, teamType: string) => void;
+    };
 }
 
 // ─── helpers ────────────────────────────────────────────────────────────────
@@ -141,8 +150,8 @@ const TeamDetailPopup: React.FC<{
 
     return (
         <div
-            className="fixed inset-0 z-[400] flex items-center justify-center p-4"
-            style={{ background: 'rgba(0,0,0,0.8)', backdropFilter: 'blur(16px)' }}
+            className="fixed inset-0 z-[450] flex items-center justify-center p-4"
+            style={{ background: 'rgba(0,0,0,0.8)' }}
             onClick={onClose}
         >
             <div
@@ -299,10 +308,12 @@ const TeamDayCard: React.FC<{
     isHighlighted: boolean;
     isExpanded: boolean;
     canAssign: boolean;
+    rotationSlotStatuses?: Array<{ slotIdx: number; freeCount: number; totalCount: number; isAssignedHere: boolean }>;
+    onAssignToRotationSlot?: (slotIdx: number, e: React.MouseEvent) => void;
     onToggle: (e: React.MouseEvent) => void;
     onAssign: (e: React.MouseEvent) => void;
     onDetailClick: () => void;
-}> = ({ slot, maxHours, isHighlighted, isExpanded, canAssign, onToggle, onAssign, onDetailClick }) => {
+}> = ({ slot, maxHours, isHighlighted, isExpanded, canAssign, rotationSlotStatuses, onAssignToRotationSlot, onToggle, onAssign, onDetailClick }) => {
     const pct = maxHours > 0 ? (slot.usedHours / maxHours) * 100 : 0;
     const canBePicked = canAssign && slot.status !== 'PLEINE';
 
@@ -347,8 +358,8 @@ const TeamDayCard: React.FC<{
                             <p className="text-[9px] text-slate-500 uppercase tracking-wider">libre</p>
                         </div>
 
-                        {/* Assign button */}
-                        {canBePicked && (
+                        {/* Assign button (regular mode only; rotation mode shows direct Slot 1/2 buttons below) */}
+                        {canBePicked && !rotationSlotStatuses && (
                             <button
                                 type="button"
                                 onClick={e => { e.stopPropagation(); onAssign(e); }}
@@ -381,6 +392,34 @@ const TeamDayCard: React.FC<{
                     <span className="text-[9px] text-slate-600">{slot.usedHours.toFixed(1)}h utilisées</span>
                     <span className="text-[9px] text-slate-600">{maxHours}h max</span>
                 </div>
+
+                {/* Rotation mode: multi-day slot availability & direct Slot 1 / Slot 2 assignment buttons */}
+                {rotationSlotStatuses && onAssignToRotationSlot && (
+                    <div className="mt-3 pt-2.5 border-t border-white/[0.06] flex flex-wrap gap-1.5" onClick={e => e.stopPropagation()}>
+                        {rotationSlotStatuses.map(rs => {
+                            const isFullyFree = rs.freeCount === rs.totalCount;
+                            const label = rs.slotIdx === 0 ? 'Slot 1 (Jour)' : rs.slotIdx === 1 ? 'Slot 2 (Nuit)' : `Slot ${rs.slotIdx + 1}`;
+                            return (
+                                <button
+                                    key={rs.slotIdx}
+                                    type="button"
+                                    onClick={e => onAssignToRotationSlot(rs.slotIdx, e)}
+                                    className={`flex-1 min-w-[115px] px-2.5 py-1.5 rounded-xl text-[10px] font-black border transition-all active:scale-95 flex items-center justify-between gap-1 ${
+                                        rs.isAssignedHere
+                                            ? 'bg-indigo-500/25 border-indigo-400/50 text-indigo-200'
+                                            : isFullyFree
+                                                ? 'bg-emerald-500/15 hover:bg-emerald-500/30 border-emerald-500/35 text-emerald-300'
+                                                : 'bg-red-500/10 hover:bg-red-500/20 border-red-500/25 text-red-300'
+                                    }`}
+                                    title={`${label} : ${rs.freeCount}/${rs.totalCount} shifts libres sur toute la période`}
+                                >
+                                    <span>{rs.isAssignedHere ? '✓ ' : '→ '}{label}</span>
+                                    <span className="font-mono text-[9px] opacity-90">{rs.freeCount}/{rs.totalCount}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                )}
             </div>
 
             {/* Expanded task list */}
@@ -419,9 +458,10 @@ export const AllTeamsStatusModal: React.FC<AllTeamsStatusModalProps> = ({
     shutdownEnd,
     onSelectTeam,
     requiredHoursPerDiscipline,
+    rotationMode,
 }) => {
     const [showFreeOnly, setShowFreeOnly] = useState(false);
-    const [hideRotationTeams, setHideRotationTeams] = useState(true);
+    const [hideRotationTeams, setHideRotationTeams] = useState(false);
     const [expandedKey, setExpandedKey] = useState<string | null>(null);
     const [disciplineFilter, setDisciplineFilter] = useState<string>('Toutes');
     const [assignedFeedback, setAssignedFeedback] = useState<string | null>(null);
@@ -563,21 +603,25 @@ export const AllTeamsStatusModal: React.FC<AllTeamsStatusModalProps> = ({
                 }))
                 .sort((a, b) => a.start.getTime() - b.start.getTime());
 
-            const reqHours = (requiredHoursPerDiscipline && requiredHoursPerDiscipline[discipline]) ||
-                (checkStart && checkEnd ? overlapHours(checkStart, checkEnd, dayStart, dayEnd) : 0);
+            // FIX: For a single day view, never compare multi-day total task hours (e.g. 96h) against 1 day's maxHours (12h).
+            const rawReqHours = (checkStart && checkEnd)
+                ? overlapHours(checkStart, checkEnd, dayStart, dayEnd)
+                : ((requiredHoursPerDiscipline && requiredHoursPerDiscipline[discipline]) || 0);
+            const dailyReqHours = Math.min(rawReqHours, maxHours);
 
             let status: TeamDaySlot['status'] = 'LIBRE';
-            if (usedHours + reqHours > maxHours + 0.05 || usedHours >= maxHours - 0.1) {
+            if (usedHours >= maxHours - 0.1 || (usedHours > 0.05 && usedHours + dailyReqHours > maxHours + 0.05)) {
                 status = 'PLEINE';
-            } else if (usedHours > 0) {
+            } else if (usedHours > 0.05) {
                 status = 'PARTIEL';
             }
 
-            // Shift Locking: if targeting a specific slot, check against ALL assigned tasks across the team's entire timeline
-            if (checkStart && checkEnd) {
+            // Shift Locking: only lock against overlapping tasks on this day (or exact check window for single-shift tasks)
+            if (checkStart && checkEnd && !rotationMode) {
                 const isLocked = tasks.some(t => {
                     if (!t['START DATE'] || !t['END DATE']) return false;
-                    return t['START DATE'] < checkEnd && t['END DATE'] > checkStart;
+                    return (t['START DATE'] as Date).getTime() < checkEnd.getTime() - 60_000
+                        && (t['END DATE'] as Date).getTime() > checkStart.getTime() + 60_000;
                 });
                 if (isLocked) status = 'PLEINE';
             }
@@ -630,8 +674,8 @@ export const AllTeamsStatusModal: React.FC<AllTeamsStatusModalProps> = ({
 
     return (
         <div
-            className="fixed inset-0 z-[200] flex flex-col"
-            style={{ background: 'rgba(4,7,18,0.97)', backdropFilter: 'blur(24px)' }}
+            className="fixed inset-0 z-[350] flex flex-col"
+            style={{ background: 'rgba(4,7,18,0.98)' }}
             onClick={e => e.stopPropagation()}
         >
             {/* FIX #4: Detail popup overlay */}
@@ -845,6 +889,29 @@ export const AllTeamsStatusModal: React.FC<AllTeamsStatusModalProps> = ({
                                         const key = `${slot.teamName}-${activeDay}`;
                                         const isHighlighted = (activeDay === targetDayKey) && (slot.status === 'MEILLEUR');
                                         const canAssign = !!onSelectTeam && (involvedDisciplines.length === 0 || involvedDisciplines.includes(slot.discipline));
+
+                                        // Compute full multi-day rotation slot statuses using the EXACT SAME 24h quota + overlap engine
+                                        let rotationSlotStatuses: Array<{ slotIdx: number; freeCount: number; totalCount: number; isAssignedHere: boolean }> | undefined;
+                                        if (rotationMode && slot.discipline === rotationMode.discipline) {
+                                            rotationSlotStatuses = rotationMode.blocksBySlot.map((slotBlocks, slotIdx) => {
+                                                const check = checkTeamAvailabilityForBlocks(
+                                                    allScheduledTasks,
+                                                    slot.discipline,
+                                                    slot.teamType,
+                                                    slotBlocks,
+                                                    slot.manpower,
+                                                    undefined,
+                                                    maxHours || 12
+                                                );
+                                                return {
+                                                    slotIdx,
+                                                    freeCount: check.totalBlocksChecked - check.conflictCount,
+                                                    totalCount: check.totalBlocksChecked,
+                                                    isAssignedHere: rotationMode.assignedSlots[slotIdx] === slot.teamType,
+                                                };
+                                            });
+                                        }
+
                                         return (
                                             <TeamDayCard
                                                 key={key}
@@ -853,6 +920,13 @@ export const AllTeamsStatusModal: React.FC<AllTeamsStatusModalProps> = ({
                                                 isHighlighted={isHighlighted}
                                                 isExpanded={expandedKey === key}
                                                 canAssign={canAssign}
+                                                rotationSlotStatuses={rotationSlotStatuses}
+                                                onAssignToRotationSlot={rotationMode ? (slotIdx, e) => {
+                                                    e.stopPropagation();
+                                                    rotationMode.onAssignToSlot(slotIdx, slot.teamType);
+                                                    setAssignedFeedback(`${slot.teamName} → Slot ${slotIdx + 1}`);
+                                                    setTimeout(() => { onClose(); }, 450);
+                                                } : undefined}
                                                 onToggle={(e) => { e.stopPropagation(); setExpandedKey(expandedKey === key ? null : key); }}
                                                 onAssign={(e) => handleAssign(slot, e)}
                                                 onDetailClick={() => setDetailSlot(slot)}

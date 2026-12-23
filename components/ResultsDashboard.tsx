@@ -1632,7 +1632,7 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
         <div className={`flex flex-col xl:flex-row gap-6 ${isDarkMode ? 'bg-[#080b12] text-white' : 'bg-slate-50 text-slate-900'} min-h-screen transition-colors duration-300 -m-6 p-6`}>
             {/* SIDEBAR MENU */}
             <div className={`flex-shrink-0 flex flex-col gap-4 transition-all duration-500 ease-in-out ${isSidebarCollapsed ? 'w-[72px] hidden md:flex' : 'w-full xl:w-[270px]'}`}>
-                <div className="bg-[#0a0d14]/98 backdrop-blur-2xl border border-white/[0.07] p-4 rounded-3xl shadow-[0_0_60px_rgba(0,0,0,0.7)] sticky top-6 overflow-hidden flex flex-col max-h-[calc(100vh-3rem)]" style={{ boxShadow: '0 0 60px rgba(0,0,0,0.7), inset 0 1px 0 rgba(255,255,255,0.04)' }}>
+                <div className="bg-[#0a0d14] border border-white/[0.07] p-4 rounded-3xl shadow-[0_0_60px_rgba(0,0,0,0.7)] sticky top-6 overflow-hidden flex flex-col max-h-[calc(100vh-3rem)]" style={{ boxShadow: '0 0 60px rgba(0,0,0,0.7), inset 0 1px 0 rgba(255,255,255,0.04)' }}>
 
                     {/* Top accent line */}
                     <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-emerald-500/30 to-transparent" />

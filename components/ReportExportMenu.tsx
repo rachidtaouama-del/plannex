@@ -69,7 +69,7 @@ export const ReportExportMenu: React.FC<ReportExportMenuProps> = ({
             </button>
 
             {isOpen && (
-                <div className="absolute right-0 top-full mt-2 w-64 bg-slate-900/98 border border-white/15 rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.85)] overflow-hidden z-[250] backdrop-blur-2xl animate-in fade-in zoom-in-95 duration-150">
+                <div className="absolute right-0 top-full mt-2 w-64 bg-slate-900 border border-white/15 rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.85)] overflow-hidden z-[250] animate-in fade-in zoom-in-95 duration-150">
                     <div className="px-3.5 py-2 border-b border-white/10 bg-white/[0.03]">
                         <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Rapport de cette page</p>
                     </div>

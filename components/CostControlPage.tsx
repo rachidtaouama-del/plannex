@@ -176,7 +176,7 @@ const SCurveTip = ({ active, payload, label }: any) => {
     const pl = payload[0]?.payload || {};
     const hasOverspend = (pl.gap ?? 0) > 0;
     return (
-        <div className="bg-[#09111f]/98 border border-white/10 rounded-2xl p-5 shadow-2xl backdrop-blur-xl min-w-[260px]">
+        <div className="bg-[#09111f] border border-white/10 rounded-2xl p-5 shadow-2xl min-w-[260px]">
             <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-3 pb-2 border-b border-white/5">{label}</p>
             <div className="space-y-2 mb-3">
                 <div className="flex items-center justify-between">

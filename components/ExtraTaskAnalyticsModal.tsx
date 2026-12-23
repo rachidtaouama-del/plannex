@@ -22,7 +22,7 @@ const fmt = (val: number) =>
 const CustomTooltip = ({ active, payload, label }: any) => {
     if (!active || !payload?.length) return null;
     return (
-        <div className="bg-[#080c16]/98 border border-white/10 rounded-2xl px-5 py-4 shadow-2xl backdrop-blur-xl min-w-[180px]">
+        <div className="bg-[#080c16] border border-white/10 rounded-2xl px-5 py-4 shadow-2xl min-w-[180px]">
             {label && <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-2">{label}</p>}
             {payload.map((p: any, i: number) => (
                 <div key={i} className="flex items-center justify-between gap-4">
