@@ -50,7 +50,7 @@ export const exportScaffoldingTasksToPDF = async (
         if (tasks.length === 0) { reject(new Error("Aucune tache necessitant un echafaudage n'a ete trouvee.")); return; }
 
         try {
-            const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
+            const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true });
             const PW = doc.internal.pageSize.getWidth();
             const PH = doc.internal.pageSize.getHeight();
             const M = 20;
@@ -263,48 +263,13 @@ export const exportScaffoldingTasksToPDF = async (
             });
             Y += tEntries.length * 11 + 6;
 
-            // ── CHECKLIST PAGE ────────────────────────────────────────────────
-            if (Y + 70 > PH - 22) { addFooter(doc, PW, PH, M); doc.addPage(); Y = M; }
-            else Y += 8;
-            doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor(12, 18, 35);
-            doc.text(safe('CHECKLIST PREPARATION ECHAFAUDAGE'), M, Y + 5);
-            doc.setFillColor(...AC); doc.rect(M, Y + 8, 48, 1.5, 'F');
-            Y += 18;
-
-            const checklist = [
-                { item: 'Visite de site realisee pour chaque zone echafaudage', cat: 'INSPECTION' },
-                { item: 'Specifications echafaudage definies (hauteur, charge, type)', cat: 'DEFINITION' },
-                { item: 'Bon de commande echafaudage emis et confirme', cat: 'APPROVISIONNEMENT' },
-                { item: 'Echafaudeurs certifies identifies et planifies', cat: 'RESSOURCES' },
-                { item: 'Materiaux et equipements de protection recus en depot', cat: 'LOGISTIQUE' },
-                { item: 'Zones de montage balisees et securisees', cat: 'SECURITE' },
-                { item: 'Planning de montage avant J-1 de chaque intervention valide', cat: 'PLANNING' },
-                { item: 'Inspection et validation echafaudage avant utilisation', cat: 'VALIDATION' },
-            ];
-
-            const COLS2 = 2;
-            const cW2 = (PW - M * 2 - 8) / COLS2;
-            checklist.forEach((item, i) => {
-                const col2 = i % COLS2, cx2 = M + col2 * (cW2 + 8), cy2 = Y + Math.floor(i / COLS2) * 16;
-                doc.setFillColor(248, 252, 255); doc.roundedRect(cx2, cy2, cW2, 13, 1.5, 1.5, 'F');
-                doc.setFillColor(...AC); doc.roundedRect(cx2, cy2, 3, 13, 0.5, 0.5, 'F');
-                doc.setDrawColor(210, 230, 240); doc.setLineWidth(0.2); doc.roundedRect(cx2, cy2, cW2, 13, 1.5, 1.5, 'S');
-                // checkbox
-                doc.setDrawColor(...AC); doc.setLineWidth(0.4); doc.roundedRect(cx2 + 6, cy2 + 3, 7, 7, 0.8, 0.8, 'S');
-                doc.setFont('helvetica', 'bold'); doc.setFontSize(5.5); doc.setTextColor(...AC);
-                doc.text(safe(item.cat), cx2 + 16, cy2 + 6);
-                doc.setFont('helvetica', 'normal'); doc.setFontSize(6.5); doc.setTextColor(30, 50, 80);
-                doc.text(safe(item.item), cx2 + 16, cy2 + 10.5, { maxWidth: cW2 - 20 });
-            });
-
-            // ── FOOTER ALL PAGES ──────────────────────────────────────────────
-            addFooter(doc, PW, PH, M);
-            const pageCount = (doc as any).internal.pages.length - 1;
+            // ── FOOTER ALL PAGES (No static hardcoded checklist) ───────────────
+            const pageCount = doc.getNumberOfPages();
             for (let i = 2; i <= pageCount; i++) {
                 doc.setPage(i);
                 addFooter(doc, PW, PH, M);
                 doc.setFontSize(7); doc.setTextColor(150, 160, 175);
-                doc.text(`Page ${i - 1} / ${pageCount - 1}`, PW - M, PH - 8, { align: 'right' });
+                doc.text(`Page ${i} / ${pageCount}`, PW - M, PH - 8.5, { align: 'right' });
             }
 
             resolve(doc);

@@ -165,7 +165,7 @@ export const exportPermitTasksToPDF = async (
 
         try {
             const cfg = getConfig(bannerColor, String(permitKey), customTitle);
-            const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
+            const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true });
             const PW = doc.internal.pageSize.getWidth();
             const PH = doc.internal.pageSize.getHeight();
             const M = 20;
@@ -476,14 +476,13 @@ export const exportPermitTasksToPDF = async (
             }
 
             // ── FOOTERS + PAGE NUMBERS ──────────────────────────────────────
-            addFooter(doc, PW, PH, M, cfg);
-            const pageCount = (doc as any).internal.pages.length - 1;
+            const pageCount = doc.getNumberOfPages();
             for (let i = 2; i <= pageCount; i++) {
                 doc.setPage(i);
                 addFooter(doc, PW, PH, M, cfg);
                 doc.setFontSize(7);
                 doc.setTextColor(150, 160, 175);
-                doc.text(`Page ${i - 1} / ${pageCount - 1}`, PW - M, PH - 8, { align: 'right' });
+                doc.text(`Page ${i} / ${pageCount}`, PW - M, PH - 8.5, { align: 'right' });
             }
 
             resolve(doc);

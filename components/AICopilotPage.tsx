@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import type { CalculationResults, AppParameters, EvaluationData, SchedulingPageState } from '../types';
 import { getUniquePermitNames, taskHasPermit, getTaskPermitReadiness } from '../services/permitUtils';
+import { useCopilotAuth, CopilotPasswordGateView, CopilotSecurityControls } from './CopilotPasswordGate';
 
 // --- TYPES ---
 interface ChatMessage {
@@ -299,8 +300,8 @@ const renderMarkdown = (text: string): string => {
 };
 
 
-// --- MAIN COMPONENT ---
-const AICopilotPage: React.FC<AICopilotPageProps> = ({ results, parameters, evaluationData, schedulingState, onBack }) => {
+// --- INNER UNLOCKED COMPONENT ---
+const AICopilotInner: React.FC<AICopilotPageProps> = ({ results, parameters, evaluationData, schedulingState, onBack }) => {
     const [messages, setMessages] = useState<ChatMessage[]>([]);
     const [inputValue, setInputValue] = useState('');
     const [isLoading, setIsLoading] = useState(false);
@@ -660,8 +661,9 @@ Posez-moi n'importe quelle question sur votre arrêt. Je peux analyser les risqu
                             <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Intelligence Artificielle · Analyse d'Arrêt Industriel</p>
                         </div>
                     </div>
-                    {/* Live Indicator */}
-                    <div className="flex items-center gap-3">
+                    {/* Live Indicator + Security Controls */}
+                    <div className="flex items-center gap-2">
+                        <CopilotSecurityControls />
                         <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/[0.03] border border-white/[0.06]">
                             <div className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_6px_rgba(52,211,153,0.8)]" />
                             <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">En ligne</span>
@@ -786,6 +788,14 @@ Posez-moi n'importe quelle question sur votre arrêt. Je peux analyser les risqu
             </div>
         </div>
     );
+};
+
+const AICopilotPage: React.FC<AICopilotPageProps> = (props) => {
+    const [isUnlocked] = useCopilotAuth();
+    if (!isUnlocked) {
+        return <CopilotPasswordGateView onBack={props.onBack} />;
+    }
+    return <AICopilotInner {...props} />;
 };
 
 export default AICopilotPage;

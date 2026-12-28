@@ -1,5 +1,5 @@
-
 import React from 'react';
+import { X, ListChecks, Clock, Users, Wrench } from 'lucide-react';
 import type { SchedulingTaskData } from '../types';
 
 interface TeamTasksModalProps {
@@ -12,96 +12,122 @@ interface TeamTasksModalProps {
 export const TeamTasksModal: React.FC<TeamTasksModalProps> = ({ isOpen, onClose, teamName, tasks }) => {
   if (!isOpen) return null;
 
-  const sortedTasks = [...tasks].sort((a, b) => (a['START DATE']?.getTime() || 0) - (b['START DATE']?.getTime() || 0));
+  const sortedTasks = [...tasks].sort(
+    (a, b) => (a['START DATE'] ? new Date(a['START DATE']).getTime() : 0) - (b['START DATE'] ? new Date(b['START DATE']).getTime() : 0)
+  );
+
+  const totalDuration = sortedTasks.reduce((s, t) => s + (t.DUREE || 0), 0);
+  const totalHH = sortedTasks.reduce((s, t) => {
+    const hh = Number(t['Heures-Homme']);
+    return s + (hh > 0 ? hh : (t.DUREE || 0) * (t.EFFECTIF || 1));
+  }, 0);
+  const maxPax = Math.max(0, ...sortedTasks.map(t => t.EFFECTIF || 0));
 
   return (
-    <div className="fixed inset-0 z-[10000] flex items-center justify-center p-6 lg:p-12 pointer-events-none">
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 lg:p-10 bg-black/80" onClick={onClose}>
       <div
-        className="absolute inset-0 bg-slate-950/80 backdrop-blur-xl animate-in fade-in duration-300 pointer-events-auto"
-        onClick={onClose}
-      ></div>
+        className="relative w-full max-w-5xl max-h-[88vh] bg-[#0b1220] border border-slate-700/80 rounded-3xl shadow-2xl flex flex-col overflow-hidden"
+        onClick={e => e.stopPropagation()}
+      >
+        <div className="h-1 bg-gradient-to-r from-emerald-500 via-cyan-400 to-blue-500 shrink-0" />
 
-      <div className="relative w-full max-w-6xl max-h-[85vh] bg-slate-900 border border-white/10 rounded-[3rem] shadow-[0_0_80px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden animate-in zoom-in-95 fade-in duration-300 pointer-events-auto shadow-2xl">
         {/* Header */}
-        <div className="p-8 border-b border-white/5 flex justify-between items-center bg-slate-900/50 backdrop-blur-md sticky top-0 z-10">
-          <div>
-            <div className="flex items-center gap-3 mb-1">
-              <div className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.5)] animate-pulse"></div>
-              <h2 className="text-xl font-black text-white uppercase tracking-[0.2em]">Rapport Opérationnel</h2>
+        <div className="px-6 py-5 border-b border-slate-800 flex flex-wrap justify-between items-center gap-4 bg-[#080e1c]">
+          <div className="flex items-center gap-3.5">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
+              <ListChecks size={19} />
             </div>
-            <p className="text-slate-500 font-bold uppercase tracking-widest text-[10px] flex items-center gap-2">
-              Détail des Tâches : <span className="text-emerald-400 font-black">{teamName}</span> &bull; {tasks.length} Opérations
-            </p>
+            <div>
+              <h2 className="text-lg font-black text-white tracking-tight">
+                Détail des Tâches — <span className="text-emerald-400">{teamName}</span>
+              </h2>
+              <div className="flex items-center gap-3 text-xs text-slate-400 mt-0.5 flex-wrap">
+                <span><strong className="text-white">{sortedTasks.length}</strong> opération{sortedTasks.length > 1 ? 's' : ''}</span>
+                <span>·</span>
+                <span><strong className="text-amber-300 font-mono">{totalDuration.toFixed(1)}h</strong> planifiées</span>
+                <span>·</span>
+                <span><strong className="text-cyan-300 font-mono">{totalHH.toFixed(1)} H-H</strong></span>
+                {maxPax > 0 && (
+                  <>
+                    <span>·</span>
+                    <span><strong className="text-blue-300">{maxPax} pers.</strong></span>
+                  </>
+                )}
+              </div>
+            </div>
           </div>
+
           <button
             onClick={onClose}
-            className="p-3 rounded-xl bg-white/5 text-slate-400 hover:bg-white/10 hover:text-white transition-all border border-white/5 active:scale-90"
+            title="Fermer"
+            className="w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white transition-all border border-slate-700 flex items-center justify-center"
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4"><path d="M18 6L6 18M6 6l12 12" /></svg>
+            <X size={16} />
           </button>
         </div>
 
         {/* Content */}
-        <main className="flex-grow overflow-y-auto p-6 custom-scrollbar bg-slate-950/20">
-          <div className="overflow-hidden rounded-3xl border border-white/5 bg-slate-950/40 backdrop-blur-sm shadow-xl">
-            <table className="w-full text-left border-collapse">
+        <main className="flex-1 overflow-y-auto p-6">
+          <div className="overflow-x-auto rounded-2xl border border-slate-800 bg-[#080f1d]">
+            <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="bg-white/5">
-                  <th className="px-6 py-4 text-[9px] font-black text-slate-400 uppercase tracking-widest text-left">Action Opérationnelle</th>
-                  <th className="px-6 py-4 text-[9px] font-black text-slate-400 uppercase tracking-widest text-left">Équipement</th>
-                  <th className="px-6 py-4 text-[9px] font-black text-slate-400 uppercase tracking-widest text-center">Début Tactique</th>
-                  <th className="px-6 py-4 text-[9px] font-black text-slate-400 uppercase tracking-widest text-center">Fin Tactique</th>
-                  <th className="px-6 py-4 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right whitespace-nowrap">Durée (H/H)</th>
-                  <th className="px-6 py-4 text-[9px] font-black text-slate-400 uppercase tracking-widest text-right">PAX</th>
+                <tr className="bg-[#0e172a] border-b border-slate-800 text-[10px] font-black text-slate-400 uppercase tracking-wider">
+                  <th className="px-4 py-3.5 w-24">OT</th>
+                  <th className="px-4 py-3.5">Tâche / Action</th>
+                  <th className="px-4 py-3.5">Équipement</th>
+                  <th className="px-4 py-3.5 text-center whitespace-nowrap">Début</th>
+                  <th className="px-4 py-3.5 text-center whitespace-nowrap">Fin</th>
+                  <th className="px-4 py-3.5 text-right whitespace-nowrap">Durée</th>
+                  <th className="px-4 py-3.5 text-right whitespace-nowrap">Charge</th>
+                  <th className="px-4 py-3.5 text-right whitespace-nowrap">Effectif</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/5">
-                {sortedTasks.map(task => (
-                  <tr key={task.id} className="group hover:bg-white/[0.03] transition-colors">
-                    <td className="px-6 py-5">
-                      <div className="text-xs font-black text-slate-200 group-hover:text-white transition-colors uppercase leading-relaxed max-w-md">
+              <tbody className="divide-y divide-slate-800/70">
+                {sortedTasks.map((task, idx) => {
+                  const st = task['START DATE'] ? new Date(task['START DATE']) : null;
+                  const en = task['END DATE'] ? new Date(task['END DATE']) : null;
+                  const hh = Number(task['Heures-Homme']) > 0 ? Number(task['Heures-Homme']) : (task.DUREE || 0) * (task.EFFECTIF || 1);
+                  return (
+                    <tr key={`${task.id}-${idx}`} className="hover:bg-slate-800/40 transition-colors">
+                      <td className="px-4 py-3.5 font-mono text-[11px] font-bold text-blue-300 whitespace-nowrap">
+                        {task.OT || '—'}
+                      </td>
+                      <td className="px-4 py-3.5 font-bold text-slate-100 max-w-md">
                         {task['GLOBAL TASKS']}
-                      </div>
-                    </td>
-                    <td className="px-6 py-5">
-                      <div className="flex items-center gap-2">
-                        <div className="w-1.5 h-1.5 rounded-full bg-blue-500/30"></div>
-                        <span className="text-[10px] font-bold text-slate-400 font-mono tracking-tight group-hover:text-blue-400 transition-colors">
-                          {task['Nom Equipement']}
+                      </td>
+                      <td className="px-4 py-3.5 text-slate-400">
+                        <div className="flex items-center gap-1.5">
+                          <Wrench size={11} className="text-slate-500 shrink-0" />
+                          <span>{task['Nom Equipement'] || '—'}</span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5 text-center font-mono text-[11px] font-bold text-emerald-300 whitespace-nowrap">
+                        {st ? st.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'}
+                      </td>
+                      <td className="px-4 py-3.5 text-center font-mono text-[11px] font-bold text-amber-300 whitespace-nowrap">
+                        {en ? en.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'}
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-mono font-bold text-white whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock size={11} className="text-slate-500" />
+                          {(task.DUREE || 0).toFixed(1)}h
                         </span>
-                      </div>
-                    </td>
-                    <td className="px-6 py-5 text-center">
-                      <div className="text-[10px] font-black text-emerald-400 tabular-nums uppercase">
-                        {task['START DATE'] ? task['START DATE'].toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '-'}
-                      </div>
-                    </td>
-                    <td className="px-6 py-5 text-center">
-                      <div className="text-[10px] font-black text-amber-500 tabular-nums uppercase">
-                        {task['END DATE'] ? task['END DATE'].toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '-'}
-                      </div>
-                    </td>
-                    <td className="px-6 py-5 text-right">
-                      <div className="text-xs font-black text-slate-200 tabular-nums">
-                        {task.DUREE.toFixed(1)} <span className="text-[8px] text-slate-600 font-bold uppercase ml-1">HRS</span>
-                      </div>
-                    </td>
-                    <td className="px-6 py-5 text-right">
-                      <div className="inline-flex items-center justify-center bg-blue-500/10 text-blue-400 px-3 py-1 rounded-full border border-blue-500/20 text-[10px] font-black tabular-nums">
-                        {task.EFFECTIF} <span className="text-[8px] ml-1 opacity-50">PX</span>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-mono font-bold text-cyan-300 whitespace-nowrap">
+                        {hh.toFixed(1)} H-H
+                      </td>
+                      <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1 bg-blue-500/15 text-blue-300 px-2.5 py-0.5 rounded-full border border-blue-500/25 text-[11px] font-bold">
+                          <Users size={10} /> {task.EFFECTIF || 1}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {sortedTasks.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-6 py-20 text-center">
-                      <div className="flex flex-col items-center justify-center gap-4">
-                        <div className="w-12 h-12 rounded-full bg-slate-900 border border-white/5 flex items-center justify-center">
-                          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-slate-600"><path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
-                        </div>
-                        <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest italic">Aucune mission tactique identifiée.</p>
-                      </div>
+                    <td colSpan={8} className="px-6 py-16 text-center text-slate-500 font-bold">
+                      Aucune tâche assignée à cette équipe.
                     </td>
                   </tr>
                 )}
@@ -111,12 +137,12 @@ export const TeamTasksModal: React.FC<TeamTasksModalProps> = ({ isOpen, onClose,
         </main>
 
         {/* Footer */}
-        <div className="p-8 border-t border-white/5 bg-slate-950/50 flex justify-end">
+        <div className="px-6 py-4 border-t border-slate-800 bg-[#080e1c] flex justify-end">
           <button
             onClick={onClose}
-            className="px-8 py-3 bg-white/5 text-slate-300 font-black text-[10px] uppercase tracking-widest rounded-2xl hover:bg-white/10 hover:text-white border border-white/5 transition-all shadow-lg active:scale-95"
+            className="px-6 py-2.5 bg-slate-800 hover:bg-slate-700 text-white font-black text-xs uppercase tracking-wider rounded-xl border border-slate-700 transition-all"
           >
-            Fermer le Rapport
+            Fermer
           </button>
         </div>
       </div>

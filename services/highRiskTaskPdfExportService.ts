@@ -30,7 +30,7 @@ export const exportHighRiskTasksToPDF = async (
         }
 
         try {
-            const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
+            const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true });
             const pageWidth = doc.internal.pageSize.getWidth();
             const pageHeight = doc.internal.pageSize.getHeight();
             const margin = 20;
@@ -200,10 +200,10 @@ export const exportHighRiskTasksToPDF = async (
                 columnStyles: columnStyles,
             });
 
-            const pageCount = (doc as any).internal.pages.length;
-            for (let i = 1; i <= pageCount; i++) {
+            const pageCount = doc.getNumberOfPages();
+            for (let i = 2; i <= pageCount; i++) {
                 doc.setPage(i); doc.setFontSize(8); doc.setTextColor(150, 150, 150);
-                doc.text('Created by PlanneX', margin, pageHeight - 10, { align: 'left' });
+                doc.text('PlanneX - Travaux a Haut Risque', margin, pageHeight - 10, { align: 'left' });
                 doc.text(`Page ${i} / ${pageCount}`, pageWidth - margin, pageHeight - 10, { align: 'right' });
             }
 

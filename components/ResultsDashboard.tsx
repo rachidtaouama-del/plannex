@@ -29,6 +29,7 @@ import { PermitTasksPreviewModal } from './PermitTasksPreviewModal';
 import { exportSimopsReportToPDF } from '../services/simopsReportPdfExportService';
 import { exportTHRReportToPDF } from '../services/thrReportPdfExportService';
 import { getUniquePermitNames, taskHasPermit, getPermitVisual } from '../services/permitUtils';
+import { ShutdownFlowStudioModal, normalizeScheduledTasksForFlow } from './ShutdownFlowStudioModal';
 
 // This function assumes the JSZip library is loaded from a CDN.
 declare var JSZip: any;
@@ -417,19 +418,20 @@ interface ScheduledPreparationsModalProps {
     isOpen: boolean;
     onClose: () => void;
     tasks: ScheduledTask[];
+    allTasks?: ScheduledTask[];
     onBack: () => void;
     customTitle?: string;
     selectedColumns?: string[];
 }
 
-const ScheduledPreparationsModal: React.FC<ScheduledPreparationsModalProps> = ({ isOpen, onClose, tasks, onBack, customTitle, selectedColumns }) => {
+const ScheduledPreparationsModal: React.FC<ScheduledPreparationsModalProps> = ({ isOpen, onClose, tasks, allTasks, onBack, customTitle, selectedColumns }) => {
     const [isExporting, setIsExporting] = useState(false);
     const [search, setSearch] = useState('');
     const accent = '#10b981';
 
     const handleExport = async () => {
         setIsExporting(true);
-        try { await exportPreparationsToPDF(tasks, true, customTitle, selectedColumns); }
+        try { await exportPreparationsToPDF(tasks, true, customTitle, selectedColumns, allTasks); }
         catch (e) { console.error('Failed to export preparations PDF:', e); alert("Une erreur est survenue lors de l'export."); }
         finally { setIsExporting(false); }
     };
@@ -1051,9 +1053,12 @@ interface ResultsDashboardProps {
     onNavigateToReadiness?: () => void;
     onNavigateToWhatIf?: () => void;
     onNavigateToAICopilot?: () => void;
+    onNavigatePage?: (page: 'live_navigation' | 'data_management') => void;
 }
 
-const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading, error, parameters, handlingRecords, permitRecords, onNavigateToTeamView, onNavigateToEvaluationView, onNavigateToHotReview, onBackToScheduling, isColdStopFlow, customCriticalPaths, setCustomCriticalPaths, onNavigateToPortal, onNavigateToDashboard, onNavigateToReadiness, onNavigateToWhatIf, onNavigateToAICopilot }) => {
+const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading, error, parameters, handlingRecords, permitRecords, onNavigateToTeamView, onNavigateToEvaluationView, onNavigateToHotReview, onBackToScheduling, isColdStopFlow, customCriticalPaths, setCustomCriticalPaths, onNavigateToPortal, onNavigateToDashboard, onNavigateToReadiness, onNavigateToWhatIf, onNavigateToAICopilot, onNavigatePage }) => {
+    const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'gantt' | 'list' | 'critical' | 'exports'>('gantt');
+    const [isFlowStudioOpen, setIsFlowStudioOpen] = useState(false);
     const [ganttModalData, setGanttModalData] = useState<{ title: string; tasks: ScheduledTask[] } | null>(null);
     const [isProfGanttOpen, setIsProfGanttOpen] = useState(false);
     const [isHighRiskPreviewOpen, setIsHighRiskPreviewOpen] = useState(false);
@@ -1239,20 +1244,19 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
 
         return results.scheduledTasks
             .map(t => {
-                // Check if this task already has its PDR items or needs fallback linking
-                const hasPdrOnTask = t.pdrItems && t.pdrItems.length > 0;
-                let fallbackPdrItems: any[] = [];
-
-                if (!hasPdrOnTask && globalPdr.length > 0) {
-                    const ot = String(t.ot || (t as any).OT || '').trim();
-                    if (ot && ot !== '0' && ot !== 'null') {
-                        fallbackPdrItems = globalPdr.filter(pdr => String(pdr.OT).trim() === ot);
-                    }
-                }
-
-                // If we found pdr items via fallback, merge them into the object for downstream consumers
-                if (fallbackPdrItems.length > 0) {
-                    return { ...t, pdrItems: fallbackPdrItems };
+                const existing = Array.isArray(t.pdrItems) ? t.pdrItems : [];
+                const ot = String(t.ot || (t as any).OT || '').trim();
+                const fromGlobal =
+                    globalPdr.length > 0 && ot && ot !== '0' && ot !== 'null'
+                        ? globalPdr.filter(pdr => String(pdr.OT).trim() === ot)
+                        : [];
+                if (fromGlobal.length > 0) {
+                    const mergedMap = new Map<string, any>();
+                    [...existing, ...fromGlobal].forEach((item: any) => {
+                        const key = item.id || `${String(item.OT || ot).trim()}::${String(item.sparePart || item.description || '').trim().toLowerCase()}`;
+                        if (!mergedMap.has(key)) mergedMap.set(key, item);
+                    });
+                    return { ...t, pdrItems: Array.from(mergedMap.values()) };
                 }
                 return t;
             })
@@ -1624,373 +1628,489 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
 
     const isOvertime = scheduleEndDate > maxWorkDate;
     const overrunHours = isOvertime ? (scheduleEndDate.getTime() - maxWorkDate.getTime()) / (1000 * 60 * 60) : 0;
+    const marginHours = !isOvertime && maxWorkDate ? Math.max(0, (maxWorkDate.getTime() - scheduleEndDate.getTime()) / 3_600_000) : 0;
 
     const specialTasksToDisplay = isColdStopFlow ? keyEventTasks : systematicSpecialTasks;
 
+    // ── True Simultaneous Site Peak & Real Teams (from shiftAssignments!) ──
+    const liveStartDate = scheduledTasks.length > 0
+        ? new Date(Math.min(...scheduledTasks.map(t => t.startTime.getTime())))
+        : new Date(parameters.shutdownStart);
+
+    const realTeamSizes = new Map<string, number>();
+    const allShiftIntervals: { s: number; e: number; mp: number }[] = [];
+    scheduledTasks.forEach(t => {
+        const disc = (t.discipline || 'Autre').trim();
+        const mp = t.manpower || 1;
+        const stripDisc = (raw: string) => {
+            const s = String(raw || '').trim();
+            if (disc && s.toLowerCase().startsWith(disc.toLowerCase() + ' ')) return s.slice(disc.length).trim() || s;
+            return s || 'EQ1';
+        };
+        if (Array.isArray(t.shiftAssignments) && t.shiftAssignments.length > 0) {
+            t.shiftAssignments.forEach(sh => {
+                const key = `${disc}::${stripDisc(sh.teamType || t.team)}`;
+                const sz = sh.manpower || mp;
+                realTeamSizes.set(key, Math.max(realTeamSizes.get(key) || 0, sz));
+                const a = new Date(sh.startTime).getTime();
+                const b = new Date(sh.endTime).getTime();
+                if (!isNaN(a) && !isNaN(b) && b > a) allShiftIntervals.push({ s: a, e: b, mp: sz });
+            });
+        } else {
+            const key = `${disc}::${stripDisc(t.team)}`;
+            realTeamSizes.set(key, Math.max(realTeamSizes.get(key) || 0, mp));
+            const a = t.startTime.getTime();
+            const b = t.endTime.getTime();
+            if (!isNaN(a) && !isNaN(b) && b > a) allShiftIntervals.push({ s: a, e: b, mp });
+        }
+    });
+    const realTeamsCount = realTeamSizes.size;
+    let totalMobilizedMp = 0;
+    realTeamSizes.forEach(sz => { totalMobilizedMp += sz; });
+
+    let peakSimultaneousMp = 0;
+    if (allShiftIntervals.length > 0) {
+        const evs: { t: number; type: 's' | 'e'; mp: number }[] = [];
+        allShiftIntervals.forEach(iv => {
+            evs.push({ t: iv.s, type: 's', mp: iv.mp });
+            evs.push({ t: iv.e, type: 'e', mp: iv.mp });
+        });
+        evs.sort((a, b) => a.t - b.t || (a.type === 'e' ? -1 : 1));
+        let cur = 0;
+        for (let i = 0; i < evs.length; i++) {
+            cur += evs[i].type === 's' ? evs[i].mp : -evs[i].mp;
+            if (i + 1 < evs.length && evs[i + 1].t === evs[i].t) continue;
+            if (cur > peakSimultaneousMp) peakSimultaneousMp = cur;
+        }
+    }
+
+    // ── Auto-Detected Critical Path (Backward Pass Total Float <= 0.5h) ──
+    const byTaskId = new Map<number, ScheduledTask>();
+    const succsByTaskId = new Map<number, number[]>();
+    scheduledTasks.forEach(t => {
+        byTaskId.set(t.id, t);
+        succsByTaskId.set(t.id, []);
+    });
+    scheduledTasks.forEach(t => {
+        (t.predecessor || []).forEach(pid => {
+            if (byTaskId.has(pid) && pid !== t.id) succsByTaskId.get(pid)!.push(t.id);
+        });
+    });
+    const maxEndMs = scheduledTasks.length > 0 ? Math.max(...scheduledTasks.map(t => t.endTime.getTime())) : 0;
+    const latestFinishMap = new Map<number, number>();
+    const floatHoursMap = new Map<number, number>();
+    [...scheduledTasks]
+        .sort((a, b) => b.endTime.getTime() - a.endTime.getTime())
+        .forEach(t => {
+            const succs = succsByTaskId.get(t.id) || [];
+            if (succs.length === 0) {
+                latestFinishMap.set(t.id, maxEndMs);
+            } else {
+                let minLS = maxEndMs;
+                succs.forEach(sid => {
+                    const st = byTaskId.get(sid)!;
+                    const sLF = latestFinishMap.get(sid) ?? maxEndMs;
+                    const sLS = sLF - (st.endTime.getTime() - st.startTime.getTime());
+                    if (sLS < minLS) minLS = sLS;
+                });
+                latestFinishMap.set(t.id, Math.max(t.endTime.getTime(), minLS));
+            }
+            floatHoursMap.set(t.id, Math.max(0, ((latestFinishMap.get(t.id) || maxEndMs) - t.endTime.getTime()) / 3_600_000));
+        });
+    const autoCriticalTasks = [...scheduledTasks]
+        .filter(t => (floatHoursMap.get(t.id) ?? 999) <= 0.5)
+        .sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+
+    const fmtShortDay = (d: Date) =>
+        d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
+    const fmtEndDayLabel = scheduleEndDate.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
+    const fmtEndHourLabel = scheduleEndDate.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 
     return (
-        <div className={`flex flex-col xl:flex-row gap-6 ${isDarkMode ? 'bg-[#080b12] text-white' : 'bg-slate-50 text-slate-900'} min-h-screen transition-colors duration-300 -m-6 p-6`}>
-            {/* SIDEBAR MENU */}
-            <div className={`flex-shrink-0 flex flex-col gap-4 transition-all duration-500 ease-in-out ${isSidebarCollapsed ? 'w-[72px] hidden md:flex' : 'w-full xl:w-[270px]'}`}>
-                <div className="bg-[#0a0d14] border border-white/[0.07] p-4 rounded-3xl shadow-[0_0_60px_rgba(0,0,0,0.7)] sticky top-6 overflow-hidden flex flex-col max-h-[calc(100vh-3rem)]" style={{ boxShadow: '0 0 60px rgba(0,0,0,0.7), inset 0 1px 0 rgba(255,255,255,0.04)' }}>
-
-                    {/* Top accent line */}
-                    <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-emerald-500/30 to-transparent" />
-
-                    {/* HEADER / TOGGLE */}
-                    <div className={`flex items-center ${isSidebarCollapsed ? 'justify-center' : 'justify-between'} mb-6 transition-all duration-300`}>
+        <div className="flex flex-col xl:flex-row gap-5 bg-[#060911] text-white min-h-screen -m-6 p-5">
+            {/* ── CLEAN 100% FRENCH TACTICAL SIDEBAR (NO DUPLICATE LOGO, NO TRUNCATION) ── */}
+            <div className={`flex-shrink-0 flex flex-col transition-all duration-300 ${isSidebarCollapsed ? 'w-[68px] hidden md:flex' : 'w-full xl:w-[248px]'}`}>
+                <div className="bg-[#0b1120] border border-white/[0.08] p-3.5 rounded-3xl shadow-2xl sticky top-5 flex flex-col max-h-[calc(100vh-2.5rem)]">
+                    <div className={`flex items-center ${isSidebarCollapsed ? 'justify-center' : 'justify-between'} pb-3 mb-3 border-b border-white/[0.07]`}>
                         {!isSidebarCollapsed && (
-                            <div className="flex items-center gap-3">
-                                <div className="relative flex-shrink-0">
-                                    <div className="absolute inset-0 bg-emerald-500 blur-lg opacity-30 rounded-2xl"></div>
-                                    <div className="relative w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-400 to-emerald-700 flex items-center justify-center shadow-xl shadow-emerald-900/40">
-                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="w-5 h-5 text-white"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
-                                    </div>
-                                </div>
-                                <div>
-                                    <h1 className="font-black text-xl tracking-tighter text-white leading-none">PlanneX</h1>
-                                    <span className="text-[7px] font-black text-emerald-500/80 uppercase tracking-[0.4em] leading-none">Intelligence Engine</span>
-                                </div>
-                            </div>
-                        )}
-                        {isSidebarCollapsed && (
-                            <div className="relative">
-                                <div className="absolute inset-0 bg-emerald-500 blur-lg opacity-20 rounded-xl"></div>
-                                <div className="relative w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-400 to-emerald-700 flex items-center justify-center">
-                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4 text-white"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path></svg>
-                                </div>
+                            <div className="flex items-center gap-2">
+                                <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.8)]" />
+                                <span className="text-[10px] font-black uppercase tracking-[0.25em] text-slate-300">
+                                    Outils Résultats
+                                </span>
                             </div>
                         )}
                         <button
                             onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
-                            className="p-2 rounded-xl bg-white/[0.04] hover:bg-emerald-500/20 text-slate-600 hover:text-emerald-400 transition-all duration-200 border border-white/[0.06] hover:border-emerald-500/30"
-                            title={isSidebarCollapsed ? "Développer le menu" : "Réduire le menu"}
+                            className="p-2 rounded-xl bg-white/[0.04] hover:bg-emerald-500/20 text-slate-400 hover:text-emerald-300 transition-all border border-white/[0.08]"
+                            title={isSidebarCollapsed ? 'Développer le menu' : 'Réduire le menu'}
                         >
-                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className={`transform transition-transform duration-500 ${isSidebarCollapsed ? 'rotate-180' : ''}`}><polyline points="15 18 9 12 15 6"></polyline></svg>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className={`transform transition-transform ${isSidebarCollapsed ? 'rotate-180' : ''}`}><polyline points="15 18 9 12 15 6"></polyline></svg>
                         </button>
                     </div>
 
-                    <div className="flex-1 overflow-y-auto pr-1 -mr-1 custom-scrollbar space-y-6">
-                        <SidebarMenuSection title="Menu Principal" isSidebarCollapsed={isSidebarCollapsed} defaultOpen>
+                    <div className="flex-1 overflow-y-auto pr-1 custom-scrollbar space-y-4">
+                        <SidebarMenuSection title="Navigation" isSidebarCollapsed={isSidebarCollapsed} defaultOpen>
                             <SidebarButton
                                 isSidebarCollapsed={isSidebarCollapsed}
-                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>}
-                                label="Tableau de Bord"
+                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>}
+                                label="Vue Globale"
                                 active={true}
-                                onClick={() => {
-                                    if (onNavigateToDashboard) {
-                                        onNavigateToDashboard();
-                                    } else {
-                                        setViewMode('gantt');
-                                        handleClearAllFilters();
-                                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                                    }
-                                }}
+                                onClick={() => setActiveWorkspaceTab('gantt')}
                             />
                             <SidebarButton
                                 isSidebarCollapsed={isSidebarCollapsed}
-                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M11 17l-5-5 5-5M18 17l-5-5 5-5" /></svg>}
-                                label="Ordonnancement (Retour)"
+                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M11 17l-5-5 5-5M18 17l-5-5 5-5" /></svg>}
+                                label="Retour Planning"
                                 onClick={onBackToScheduling}
                             />
-                            <SidebarButton
-                                isSidebarCollapsed={isSidebarCollapsed}
-                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>}
-                                label="Portail de Contrôle"
-                                onClick={onNavigateToPortal || (() => { })}
-                            />
+                            {onNavigateToDashboard && (
+                                <SidebarButton
+                                    isSidebarCollapsed={isSidebarCollapsed}
+                                    icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M12 20V10M18 20V4M6 20V16" /></svg>}
+                                    label="Aperçu Expert"
+                                    onClick={onNavigateToDashboard}
+                                />
+                            )}
+                            {onNavigateToReadiness && (
+                                <SidebarButton
+                                    isSidebarCollapsed={isSidebarCollapsed}
+                                    icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M9 12l2 2 4-4" /><circle cx="12" cy="12" r="10" /></svg>}
+                                    label="Préparation"
+                                    onClick={onNavigateToReadiness}
+                                />
+                            )}
+                            {onNavigatePage && (
+                                <>
+                                    <SidebarButton
+                                        isSidebarCollapsed={isSidebarCollapsed}
+                                        icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" /><circle cx="12" cy="10" r="3" /></svg>}
+                                        label="Live Map & QR"
+                                        onClick={() => onNavigatePage('live_navigation')}
+                                    />
+                                    <SidebarButton
+                                        isSidebarCollapsed={isSidebarCollapsed}
+                                        icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" /><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" /></svg>}
+                                        label="Base Données"
+                                        onClick={() => onNavigatePage('data_management')}
+                                    />
+                                </>
+                            )}
+                            {onNavigateToPortal && (
+                                <SidebarButton
+                                    isSidebarCollapsed={isSidebarCollapsed}
+                                    icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>}
+                                    label="Portail Projets"
+                                    onClick={onNavigateToPortal}
+                                />
+                            )}
                         </SidebarMenuSection>
 
-                        <SidebarMenuSection title="Planification & Rapport" isSidebarCollapsed={isSidebarCollapsed}>
+                        <SidebarMenuSection title="Vues & Analyse" isSidebarCollapsed={isSidebarCollapsed} defaultOpen>
                             <SidebarButton
                                 isSidebarCollapsed={isSidebarCollapsed}
-                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 3v18h18" /><path d="M18 12H9" /><path d="M15 9h-3" /><path d="M12 6H9" /></svg>}
-                                label="Voir Gantt Global"
+                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M3 3v18h18" /><path d="M18 12H9" /><path d="M15 9h-3" /><path d="M12 6H9" /></svg>}
+                                label="Gantt Plein Écran"
                                 onClick={() => setIsProfGanttOpen(true)}
                             />
                             <SidebarButton
                                 isSidebarCollapsed={isSidebarCollapsed}
-                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg>}
-                                label="Voir par Équipe"
+                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg>}
+                                label="Centre Équipes"
                                 onClick={onNavigateToTeamView}
                             />
                             <SidebarButton
                                 isSidebarCollapsed={isSidebarCollapsed}
-                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m14 11-3 3-7.54-.54M10 13l3-3 7.54.54" /></svg>}
-                                label="Analyser Dépendances"
-                                onClick={() => setIsDependencyModalOpen(true)}
-                            />
-                            <SidebarButton
-                                isSidebarCollapsed={isSidebarCollapsed}
-                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>}
-                                label="Exporter Planning"
-                                onClick={() => setIsPlanningExportModalOpen(true)}
-                            />
-                            <SidebarButton
-                                isSidebarCollapsed={isSidebarCollapsed}
-                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 3v18h18" /><path d="M18 12H9" /><path d="M15 9h-3" /><path d="M12 6H9" /></svg>}
-                                label="Exporter Gantt (Filtres)"
-                                onClick={() => { setGanttSettingsMode('export'); setIsGanttSettingsModalOpen(true); }}
-                            />
-                            <SidebarButton
-                                isSidebarCollapsed={isSidebarCollapsed}
-                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg>}
-                                label="Exporter Gantt (Équipe)"
-                                onClick={() => setIsTeamGanttExportModalOpen(true)}
+                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><circle cx="6" cy="6" r="3" /><circle cx="18" cy="18" r="3" /><path d="M8.59 8.59 15.42 15.42" /></svg>}
+                                label="Studio Flux Métro"
+                                onClick={() => setIsFlowStudioOpen(true)}
                             />
                         </SidebarMenuSection>
 
-                        {onNavigateToReadiness && (
-                            <SidebarMenuSection title="Readiness" isSidebarCollapsed={isSidebarCollapsed}>
+                        <SidebarMenuSection title="Simulation & IA" isSidebarCollapsed={isSidebarCollapsed} defaultOpen>
+                            {onNavigateToWhatIf && (
                                 <SidebarButton
                                     isSidebarCollapsed={isSidebarCollapsed}
-                                    icon={<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M9 12l2 2 4-4" /><circle cx="12" cy="12" r="10" /></svg>}
-                                    label="Shut-down Readiness"
-                                    onClick={onNavigateToReadiness}
-                                />
-                            </SidebarMenuSection>
-                        )}
-
-                        {onNavigateToWhatIf && (
-                            <SidebarMenuSection title="Simulation" isSidebarCollapsed={isSidebarCollapsed}>
-                                <SidebarButton
-                                    isSidebarCollapsed={isSidebarCollapsed}
-                                    icon={<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M10 2v7.31" /><path d="M14 9.3V1.99" /><path d="M8.5 2h7" /><path d="M14 9.3a6.5 6.5 0 1 1-4 0" /><path d="M5.52 16h12.96" /></svg>}
-                                    label="What-If Scenario"
+                                    icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M10 2v7.31" /><path d="M14 9.3V1.99" /><path d="M8.5 2h7" /><path d="M14 9.3a6.5 6.5 0 1 1-4 0" /></svg>}
+                                    label="Scénario What-If"
                                     onClick={onNavigateToWhatIf}
-                                    badge={<span className="text-[8px] font-black px-2 py-0.5 rounded-full" style={{ background: 'rgba(245,158,11,0.2)', color: '#f59e0b', border: '1px solid rgba(245,158,11,0.3)' }}>NEW</span>}
                                 />
-                            </SidebarMenuSection>
-                        )}
-
-                        {onNavigateToAICopilot && (
-                            <SidebarMenuSection title="Intelligence IA" isSidebarCollapsed={isSidebarCollapsed}>
+                            )}
+                            {onNavigateToAICopilot && (
                                 <SidebarButton
                                     isSidebarCollapsed={isSidebarCollapsed}
-                                    icon={<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09Z" /><path d="M18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456L18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456Z" /></svg>}
+                                    icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09Z" /></svg>}
                                     label="Copilot IA"
                                     onClick={onNavigateToAICopilot}
-                                    badge={<span className="text-[8px] font-black px-2 py-0.5 rounded-full" style={{ background: 'rgba(6,182,212,0.2)', color: '#06b6d4', border: '1px solid rgba(6,182,212,0.3)' }}>AI</span>}
                                 />
-                            </SidebarMenuSection>
-                        )}
-
-                        <SidebarMenuSection title="Évaluation" isSidebarCollapsed={isSidebarCollapsed}>
+                            )}
                             <SidebarButton
                                 isSidebarCollapsed={isSidebarCollapsed}
-                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" /><path d="M12 8v4l3 3" /></svg>}
-                                label="Évaluation à Chaud"
+                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><circle cx="12" cy="12" r="10" /><path d="M12 8v4l3 3" /></svg>}
+                                label="Revue à Chaud"
                                 onClick={onNavigateToHotReview}
                             />
                             <SidebarButton
                                 isSidebarCollapsed={isSidebarCollapsed}
-                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 20V10" /><path d="M18 20V4" /><path d="M6 20V16" /></svg>}
-                                label="Évaluer l'Arrêt"
+                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M12 20V10" /><path d="M18 20V4" /><path d="M6 20V16" /></svg>}
+                                label="Bilan d'Arrêt"
                                 onClick={onNavigateToEvaluationView}
                             />
                         </SidebarMenuSection>
 
-                        <SidebarMenuSection title="Listes Spéciales" isSidebarCollapsed={isSidebarCollapsed}>
-                            <SidebarButton isSidebarCollapsed={isSidebarCollapsed} onClick={() => {
-                                setHighRiskTasksForPreview(thrTasks);
-                                setHighRiskModalTitle('Liste THR — Travaux à Haut Risque');
-                                setIsHighRiskPreviewOpen(true);
-                            }} disabled={thrTasksCount === 0} icon={<span className="w-2.5 h-2.5 rounded-sm bg-red-700 block shadow-sm shadow-red-500/50"></span>} label="THR (T. Haut Risque)" badge={<span className="bg-red-900/40 text-red-400 text-[10px] px-2 py-0.5 rounded-full border border-red-500/20">{thrTasksCount}</span>} />
-                            <SidebarButton isSidebarCollapsed={isSidebarCollapsed} onClick={() => { setSimopsTasksForPreview(simopsTasks); setIsSimopsPreviewOpen(true); }} disabled={simopsCount === 0} icon={<span className="w-2.5 h-2.5 rounded-sm bg-yellow-500 block shadow-sm shadow-yellow-500/50"></span>} label="SIMOPS" badge={<span className="bg-slate-700/50 text-slate-400 text-[10px] px-2 py-0.5 rounded-full border border-white/5">{simopsCount}</span>} />
-                            <SidebarButton isSidebarCollapsed={isSidebarCollapsed} onClick={() => setSpecialListFilter({ isOpen: true, type: 'preparations' })} disabled={preparationsTasks.length === 0} icon={<span className="w-2.5 h-2.5 rounded-full bg-emerald-500 block"></span>} label="Préparatifs" badge={<span className="bg-slate-700/50 text-slate-400 text-[10px] px-2 py-0.5 rounded-full border border-white/5">{preparationsTasks.length}</span>} />
-                            <SidebarButton isSidebarCollapsed={isSidebarCollapsed} onClick={() => setSpecialListFilter({ isOpen: true, type: 'scaffolding' })} disabled={scaffoldingTasksCount === 0} icon={<span className="w-2.5 h-2.5 rounded-full bg-cyan-500 block"></span>} label="Échafaudage" badge={<span className="bg-slate-700/50 text-slate-400 text-[10px] px-2 py-0.5 rounded-full border border-white/5">{scaffoldingTasksCount}</span>} />
-                            <SidebarButton isSidebarCollapsed={isSidebarCollapsed} onClick={() => setSpecialListFilter({ isOpen: true, type: 'handling' })} disabled={handlingTasksCount === 0} icon={<span className="w-2.5 h-2.5 rounded-full bg-indigo-500 block"></span>} label="Manutention" badge={<span className="bg-slate-700/50 text-slate-400 text-[10px] px-2 py-0.5 rounded-full border border-white/5">{handlingTasksCount}</span>} />
-                            <SidebarButton isSidebarCollapsed={isSidebarCollapsed} onClick={() => setSpecialListFilter({ isOpen: true, type: 'shiftWork' })} icon={<span className="w-2.5 h-2.5 rounded-full bg-blue-500 block"></span>} label="Tâches par Quart" badge={<span className="bg-slate-700/50 text-slate-400 text-[10px] px-2 py-0.5 rounded-full border border-white/5">{results.scheduledTasks.length}</span>} />
-                        </SidebarMenuSection>
-
-                        <SidebarMenuSection title="Permis & Procédures" defaultOpen={false} isSidebarCollapsed={isSidebarCollapsed}>
-                            {dynamicPermits.length > 0 ? dynamicPermits.map(p => (
-                                <SidebarButton
-                                    key={p.name}
-                                    isSidebarCollapsed={isSidebarCollapsed}
-                                    onClick={() => setSpecialListFilter({ isOpen: true, type: p.listType })}
-                                    disabled={p.count === 0}
-                                    icon={<span className={`w-2.5 h-2.5 rounded-sm ${p.visual.dotBgClass} block shadow-sm ${p.visual.dotShadowClass}`}></span>}
-                                    label={p.name}
-                                    badge={<span className="bg-slate-700/50 text-slate-400 text-[10px] px-2 py-0.5 rounded-full border border-white/5">{p.count}</span>}
-                                />
-                            )) : (
-                                !isSidebarCollapsed && (
-                                    <p className="px-3 py-2 text-[10px] text-slate-600 italic">Aucun permis dans ce projet</p>
-                                )
-                            )}
-                        </SidebarMenuSection>
-
-                        <SidebarMenuSection title="Système" isSidebarCollapsed={isSidebarCollapsed}>
-                            <div className={`flex items-center ${isSidebarCollapsed ? 'justify-center p-3' : 'justify-between p-2.5'} rounded-xl bg-slate-800/80 border border-slate-700/50 opacity-70 cursor-not-allowed`} title="Le mode clair a été désactivé pour conserver l'aspect pro et immersif du tableau de bord.">
-                                <div className="flex items-center gap-3">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-slate-400"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
-                                    {!isSidebarCollapsed && <span className="text-sm font-semibold text-slate-300">Sombre (Pro)</span>}
-                                </div>
-                                {!isSidebarCollapsed && (
-                                    <div className={`w-10 h-6 flex items-center bg-emerald-500 rounded-full p-1 transition-colors opacity-50`}>
-                                        <div className={"bg-white w-4 h-4 rounded-full shadow-md transform transition-transform translate-x-4"}></div>
-                                    </div>
-                                )}
-                            </div>
+                        <SidebarMenuSection title="Exports Rapides" isSidebarCollapsed={isSidebarCollapsed} defaultOpen={false}>
+                            <SidebarButton
+                                isSidebarCollapsed={isSidebarCollapsed}
+                                icon={<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>}
+                                label="Export Planning"
+                                onClick={() => setIsPlanningExportModalOpen(true)}
+                            />
                         </SidebarMenuSection>
                     </div>
-
                 </div>
             </div>
 
-            {/* MAIN CONTENT */}
-            <div className="flex-1 min-w-0 space-y-8 relative">
-                {/* ═══ CINEMATIC PAGE HERO HEADER ═══ */}
-                <div className="relative bg-[#080c15]/60 backdrop-blur-xl border border-white/[0.06] rounded-3xl px-8 py-6 overflow-hidden shadow-[0_0_50px_rgba(0,0,0,0.5)]">
-                    {/* Ambient glow */}
-                    <div className="absolute top-0 right-0 w-64 h-64 bg-emerald-500/8 blur-[80px] -translate-y-1/2 translate-x-1/4 rounded-full pointer-events-none" />
-                    <div className="absolute bottom-0 left-0 w-48 h-48 bg-cyan-500/6 blur-[60px] translate-y-1/2 -translate-x-1/4 rounded-full pointer-events-none" />
-                    {/* Top shimmer */}
-                    <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-emerald-500/40 to-transparent" />
-                    <div className="relative z-10 flex items-center gap-6">
+            {/* ── MAIN FULL-OVERVIEW WORKSPACE (ABOVE THE FOLD — ZERO EMPTY BOX!) ── */}
+            <div className="flex-1 min-w-0 flex flex-col gap-5">
+                {/* 1-LINE EXECUTIVE COMMAND HEADER */}
+                <div className="bg-[#0b1120] border border-white/[0.08] rounded-3xl px-5 py-4 flex flex-wrap items-center justify-between gap-4 shadow-xl">
+                    <div className="flex items-center gap-3.5">
+                        <div className="w-1.5 h-11 rounded-full bg-gradient-to-b from-emerald-400 via-cyan-400 to-blue-500 shadow-[0_0_12px_rgba(16,185,129,0.5)]" />
                         <div>
-                            <div className="flex items-center gap-3 mb-2">
-                                <div className="relative">
-                                    <div className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.9)]" />
-                                    <div className="w-2 h-2 rounded-full bg-emerald-400/30 animate-ping absolute inset-0" />
-                                </div>
-                                <span className="text-[9px] font-black text-emerald-500/80 uppercase tracking-[0.45em]">Tableau de Bord Opérationnel</span>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-[10px] font-black uppercase tracking-[0.26em] text-emerald-400">
+                                    Résultat d&apos;Ordonnancement
+                                </span>
+                                <span
+                                    className={`text-[10px] font-mono font-black px-2 py-0.5 rounded-md border ${
+                                        isOvertime
+                                            ? 'bg-red-500/20 border-red-400/50 text-red-200'
+                                            : 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                                    }`}
+                                >
+                                    {isOvertime
+                                        ? `🔴 DÉPASSEMENT (+${overrunHours.toFixed(1)}h)`
+                                        : `🟢 DANS LES TEMPS (${marginHours > 0 ? `+${marginHours.toFixed(0)}h de marge` : 'Pile à l’heure'})`}
+                                </span>
                             </div>
-                            <h2 className="text-4xl font-black text-white tracking-tighter leading-none">
-                                Vue d'Ensemble
-                                <span className="block text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-cyan-400 to-blue-400 text-3xl mt-0.5">du Planning</span>
+                            <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight uppercase mt-0.5">
+                                Vue Globale du Planning{' '}
+                                <span className="text-transparent bg-clip-text bg-gradient-to-r from-emerald-300 to-cyan-300">
+                                    (Full Overview)
+                                </span>
                             </h2>
                         </div>
                     </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={() => setIsFlowStudioOpen(true)}
+                            className="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 hover:text-white text-xs font-black transition-all"
+                        >
+                            🌊 Studio Flux &amp; Métro
+                        </button>
+                        <button
+                            type="button"
+                            onClick={onNavigateToTeamView}
+                            className="px-3.5 py-2 rounded-xl bg-violet-500/15 hover:bg-violet-500/30 border border-violet-400/40 text-violet-200 hover:text-white text-xs font-black transition-all"
+                        >
+                            👥 Centre Équipes ({realTeamsCount})
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setIsProfGanttOpen(true)}
+                            className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-white text-xs font-black transition-all"
+                        >
+                            ⛶ Gantt Pro
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setIsPlanningExportModalOpen(true)}
+                            className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition-all shadow-lg shadow-emerald-500/20"
+                        >
+                            📥 Exporter PDF
+                        </button>
+                    </div>
                 </div>
 
+                {/* OVERTIME ALERT BANNER (ONLY IF SCHEDULE EXCEEDS DEADLINE) */}
                 {isOvertime && (
-                    <div className="bg-red-900/50 border border-red-700 text-red-300 p-4 rounded-lg flex items-start gap-4">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className="h-6 w-6 flex-shrink-0 mt-1"><path d="m21.73 18-8-14a2 2 0 0 0-3.46 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" /><path d="M12 9v4" /><path d="M12 17h.01" /></svg>
-                        <div>
-                            <h3 className="font-bold text-red-200">Attention : Dépassement de la durée de l'arrêt !</h3>
-                            <p className="mt-1">
-                                Le planning calculé se termine le <strong>{formatDate(scheduleEndDate)}</strong>, dépassant la fin prévue ({formatDate(maxWorkDate)}) de <strong>{overrunHours.toFixed(2)} heures</strong>.
+                    <div className="bg-red-950/60 border border-red-500/40 text-red-200 p-4 rounded-2xl flex items-start gap-3">
+                        <span className="text-lg">⚠️</span>
+                        <div className="text-xs space-y-1">
+                            <p className="font-black text-red-100">
+                                Dépassement de la fenêtre d&apos;arrêt de {overrunHours.toFixed(1)} heures (Fin calculée : {formatDate(scheduleEndDate)} vs Cible : {formatDate(maxWorkDate)})
                             </p>
                             {overrunningTasks.length > 0 && (
-                                <div className="mt-3 pt-3 border-t border-red-800/50">
-                                    <p className="text-sm font-semibold text-red-200">La ou les tâches causant ce retard sont :</p>
-                                    <ul className="mt-1 space-y-1 text-sm">
-                                        {overrunningTasks.map(task => (
-                                            <li key={task.id}>
-                                                <button
-                                                    onClick={() => handleTaskScroll(task.id)}
-                                                    className="text-left p-1 rounded transition-colors hover:bg-red-800/50 w-full focus:outline-none focus:ring-2 focus:ring-red-400"
-                                                >
-                                                    <span className="font-bold"> • {task.action}</span> sur <span className="font-semibold">{task.equipment}</span> (équipe: <span className="font-semibold">{task.team}</span>)
-                                                </button>
-                                            </li>
-                                        ))}
-                                    </ul>
-                                </div>
+                                <p className="text-red-300">
+                                    Tâche(s) terminale(s) : {overrunningTasks.map(t => t.action).join(' · ')}
+                                </p>
                             )}
                         </div>
                     </div>
-                )
-                }
+                )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                    <KpiCard
-                        title="Tâches Totales"
-                        value={kpis.totalTasks}
-                        unit="Missions"
-                        gradient="from-blue-400 to-blue-600"
-                        icon={<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20V10M18 20V4M6 20V16" /></svg>}
-                        shadow="hover:shadow-blue-500/20"
-                    />
-                    <KpiCard
-                        title="Charge Travail"
-                        value={kpis.totalManHours.toFixed(1)}
-                        unit="H-H"
-                        gradient="from-purple-400 to-purple-600"
-                        icon={<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg>}
-                        shadow="hover:shadow-purple-500/20"
-                    />
-                    <KpiCard
-                        title="Opérationnel"
-                        value={kpis.effectiveWorkHours.toFixed(1)}
-                        unit="Heures"
-                        gradient="from-emerald-400 to-emerald-600"
-                        icon={<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg>}
-                        shadow="hover:shadow-emerald-500/20"
-                    />
-                    <KpiCard
-                        title="Statut Final"
-                        value={formatDate(scheduleEndDate, true).split(' ')[1]}
-                        unit={formatDate(scheduleEndDate, true).split(' ')[0]}
-                        gradient={isOvertime ? "from-red-400 to-red-600" : "from-amber-400 to-amber-600"}
-                        icon={<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" /><polyline points="22 4 12 14.01 9 11.01" /></svg>}
-                        shadow={isOvertime ? "hover:shadow-red-500/20" : "hover:shadow-amber-500/20"}
-                    />
-                </div>
-
-                <div className="w-full">
-                    <SpecialTasksView tasks={specialTasksToDisplay} />
-                </div>
-
-                {/* Search and Task List Control Hub */}
-                <div className="mt-12 space-y-6">
-                    <div className="bg-slate-900/60 backdrop-blur-xl p-4 rounded-[2rem] border border-white/5 z-20 shadow-2xl relative overflow-hidden">
-                        <div className="absolute inset-0 bg-gradient-to-r from-emerald-500/5 via-transparent to-blue-500/5 pointer-events-none"></div>
-
-                        {/* VIEW MODE & FILTERS SWITCHER */}
-                        <div className="relative z-10 flex flex-col md:flex-row justify-between items-center gap-6">
-                            <div className="flex bg-black/40 p-1.5 rounded-2xl border border-white/5 shadow-inner">
-                                <button
-                                    onClick={() => setViewMode('gantt')}
-                                    className={`group relative flex items-center gap-2.5 px-6 py-2.5 rounded-xl text-[11px] font-black uppercase tracking-[0.2em] transition-all duration-300 ${viewMode === 'gantt' ? 'bg-emerald-600 text-white shadow-[0_0_20px_rgba(16,185,129,0.4)]' : 'text-slate-500 hover:text-white'}`}
-                                >
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24" fill="none" stroke="currentColor" strokeWidth="3" className={`transition-transform duration-300 ${viewMode === 'gantt' ? 'scale-110' : 'group-hover:scale-110'}`}><path d="M3 3v18h18" /><path d="M18 12H9" /><path d="M15 9h-3" /><path d="M12 6H9" /></svg>
-                                    Vue Gantt
-                                </button>
-                                <div className="w-px h-6 bg-white/5 self-center mx-1"></div>
-                                <button
-                                    onClick={() => setViewMode('list')}
-                                    className={`group relative flex items-center gap-2.5 px-6 py-2.5 rounded-xl text-[11px] font-black uppercase tracking-[0.2em] transition-all duration-300 ${viewMode === 'list' ? 'bg-emerald-600 text-white shadow-[0_0_20px_rgba(16,185,129,0.4)]' : 'text-slate-500 hover:text-white'}`}
-                                >
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24" fill="none" stroke="currentColor" strokeWidth="3" className={`transition-transform duration-300 ${viewMode === 'list' ? 'scale-110' : 'group-hover:scale-110'}`}><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
-                                    Vue Détaillée
-                                </button>
-                            </div>
-
-                            <div className="flex items-center gap-6">
-                                <div className="flex items-center gap-3 px-4 py-2 bg-black/20 rounded-xl border border-white/5">
-                                    <div className="flex -space-x-1">
-                                        <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></div>
-                                        <div className="w-1.5 h-1.5 rounded-full bg-emerald-500/50"></div>
-                                    </div>
-                                    <div className="text-[10px] font-black tracking-widest uppercase">
-                                        <span className="text-emerald-400">{filteredTasks.length}</span>
-                                        <span className="text-slate-600 mx-2">/</span>
-                                        <span className="text-slate-400">{results.scheduledTasks.length}</span>
-                                        <span className="text-slate-600 ml-2 italic tracking-tighter shadow-sm">Missions</span>
-                                    </div>
-                                </div>
-
-                                <button
-                                    onClick={() => setIsFilterPanelOpen(true)}
-                                    className="group relative flex items-center gap-3 px-8 py-3 rounded-2xl text-[11px] font-black uppercase tracking-[0.3em] bg-slate-800/50 border border-white/10 text-slate-300 hover:bg-slate-700 hover:text-white hover:border-emerald-500/50 transition-all duration-300 shadow-xl active:scale-95"
-                                >
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24" fill="none" stroke="currentColor" strokeWidth="3" className="group-hover:rotate-180 transition-transform duration-500"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg>
-                                    Filtres
-                                    {activeFilterCount > 0 && (
-                                        <div className="absolute -top-2 -right-2 flex h-6 w-6">
-                                            <div className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></div>
-                                            <div className="relative inline-flex rounded-full h-6 w-6 bg-emerald-500 text-white text-[10px] font-black items-center justify-center border-2 border-slate-900 shadow-lg">{activeFilterCount}</div>
-                                        </div>
-                                    )}
-                                </button>
-                            </div>
+                {/* 5 COMPACT SYNCHRONIZED EXECUTIVE KPI CARDS */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3.5">
+                    <div className="rounded-2xl border border-blue-500/25 bg-gradient-to-br from-blue-500/[0.09] to-[#0a1020] p-4">
+                        <span className="text-[10px] font-black uppercase tracking-widest text-blue-300">Tâches Planifiées</span>
+                        <div className="flex items-baseline gap-1.5 mt-1.5">
+                            <span className="text-3xl font-black text-white tabular-nums">{kpis.totalTasks}</span>
+                            <span className="text-xs font-bold text-slate-400">missions</span>
                         </div>
+                        <p className="text-[11px] text-slate-400 mt-1">
+                            {uniqueDisciplines.length} discipline(s) · {uniqueEquipments.length} équip.
+                        </p>
                     </div>
 
-                    {isFilterPanelOpen && (
+                    <div className="rounded-2xl border border-amber-500/25 bg-gradient-to-br from-amber-500/[0.09] to-[#0a1020] p-4">
+                        <span className="text-[10px] font-black uppercase tracking-widest text-amber-300">Charge Totale</span>
+                        <div className="flex items-baseline gap-1.5 mt-1.5">
+                            <span className="text-3xl font-black text-white tabular-nums">
+                                {Math.round(kpis.totalManHours).toLocaleString('fr-FR')}
+                            </span>
+                            <span className="text-xs font-bold text-slate-400">H-H</span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-1">Volume de travail engagé</p>
+                    </div>
+
+                    <div className="rounded-2xl border border-emerald-500/25 bg-gradient-to-br from-emerald-500/[0.09] to-[#0a1020] p-4">
+                        <span className="text-[10px] font-black uppercase tracking-widest text-emerald-300">Durée Effective</span>
+                        <div className="flex items-baseline gap-1.5 mt-1.5">
+                            <span className="text-3xl font-black text-white tabular-nums">
+                                {(kpis.effectiveWorkHours / 24).toFixed(1)}
+                            </span>
+                            <span className="text-xs font-bold text-slate-400">jours ({kpis.effectiveWorkHours.toFixed(0)}h)</span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-1 font-mono">
+                            {fmtShortDay(liveStartDate)} → {fmtShortDay(scheduleEndDate)}
+                        </p>
+                    </div>
+
+                    <button
+                        type="button"
+                        onClick={onNavigateToTeamView}
+                        className="text-left rounded-2xl border border-violet-500/25 bg-gradient-to-br from-violet-500/[0.10] to-[#0a1020] p-4 hover:border-violet-400/60 transition-all"
+                    >
+                        <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-black uppercase tracking-widest text-violet-300">Pic Simultané &amp; Équipes</span>
+                            <span className="text-[10px] font-mono font-black px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200">
+                                {realTeamsCount} éq.
+                            </span>
+                        </div>
+                        <div className="flex items-baseline gap-1.5 mt-1.5">
+                            <span className="text-3xl font-black text-white tabular-nums">{peakSimultaneousMp}</span>
+                            <span className="text-xs font-bold text-slate-400">pers. max/site</span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-1">
+                            Mobilisé J+N : <strong className="text-violet-200">{totalMobilizedMp} pers.</strong>
+                        </p>
+                    </button>
+
+                    <div
+                        className={`rounded-2xl border p-4 ${
+                            isOvertime
+                                ? 'border-red-500/35 bg-gradient-to-br from-red-500/[0.12] to-[#0a1020]'
+                                : 'border-cyan-500/25 bg-gradient-to-br from-cyan-500/[0.09] to-[#0a1020]'
+                        }`}
+                    >
+                        <span className={`text-[10px] font-black uppercase tracking-widest ${isOvertime ? 'text-red-300' : 'text-cyan-300'}`}>
+                            Fin d&apos;Arrêt &amp; Marge
+                        </span>
+                        <div className="flex items-baseline gap-2 mt-1.5">
+                            <span className="text-2xl sm:text-3xl font-black text-white tabular-nums">{fmtEndDayLabel}</span>
+                            <span className="text-xs font-mono font-black text-amber-300">{fmtEndHourLabel}</span>
+                        </div>
+                        <p className={`text-[11px] font-bold mt-1 ${isOvertime ? 'text-red-300' : 'text-emerald-300'}`}>
+                            {isOvertime ? `Dépassement +${overrunHours.toFixed(1)}h` : `Marge restante : +${marginHours.toFixed(0)}h`}
+                        </p>
+                    </div>
+                </div>
+
+                {/* ── 4 DIRECT WORKSPACE TABS + INLINE SEARCH & FILTER BAR ── */}
+                <div className="bg-[#0b1120] border border-white/[0.08] rounded-3xl p-4 space-y-4 shadow-xl">
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.07]">
+                        {/* 4 Tabs */}
+                        <div className="flex flex-wrap items-center bg-[#050914] p-1 rounded-2xl border border-white/10 gap-1">
+                            {[
+                                { id: 'gantt' as const, label: '📊 Gantt Vue Globale', badge: `${filteredTasks.length}` },
+                                { id: 'list' as const, label: '📋 Liste Détaillée' },
+                                {
+                                    id: 'critical' as const,
+                                    label: '🔴 Jalons & Chemin Critique',
+                                    badge: `${keyEventTasks.length > 0 ? keyEventTasks.length : autoCriticalTasks.length}`,
+                                },
+                                { id: 'exports' as const, label: '📑 Listes HSE & Exports' },
+                            ].map(tab => (
+                                <button
+                                    key={tab.id}
+                                    type="button"
+                                    onClick={() => {
+                                        setActiveWorkspaceTab(tab.id);
+                                        if (tab.id === 'gantt') setViewMode('gantt');
+                                        if (tab.id === 'list') setViewMode('list');
+                                    }}
+                                    className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 ${
+                                        activeWorkspaceTab === tab.id
+                                            ? 'bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 shadow-lg'
+                                            : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
+                                    }`}
+                                >
+                                    <span>{tab.label}</span>
+                                    {tab.badge && (
+                                        <span
+                                            className={`text-[10px] font-mono px-1.5 py-0.5 rounded-md ${
+                                                activeWorkspaceTab === tab.id ? 'bg-black/20 text-slate-950' : 'bg-white/10 text-slate-300'
+                                            }`}
+                                        >
+                                            {tab.badge}
+                                        </span>
+                                    )}
+                                </button>
+                            ))}
+                        </div>
+
+                        {/* Inline Search + Filter Drawer Trigger (for Gantt & List tabs) */}
+                        {(activeWorkspaceTab === 'gantt' || activeWorkspaceTab === 'list') && (
+                            <div className="flex flex-wrap items-center gap-2">
+                                <input
+                                    type="search"
+                                    value={searchTerm}
+                                    onChange={e => setSearchTerm(e.target.value)}
+                                    placeholder="Rechercher tâche, équipement, famille..."
+                                    className="w-60 bg-[#050914] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => setIsFilterPanelOpen(v => !v)}
+                                    className={`px-3 py-1.5 rounded-xl text-xs font-black border transition-all flex items-center gap-1.5 ${
+                                        isFilterPanelOpen || activeFilterCount > 0
+                                            ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                                            : 'bg-white/[0.04] border-white/10 text-slate-300 hover:text-white'
+                                    }`}
+                                >
+                                    <span>🎛️ Filtres</span>
+                                    {activeFilterCount > 0 && (
+                                        <span className="px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 text-[10px] font-mono font-black">
+                                            {activeFilterCount}
+                                        </span>
+                                    )}
+                                </button>
+                                {activeFilterCount > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={handleClearAllFilters}
+                                        className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.10] text-[11px] font-bold text-slate-300"
+                                    >
+                                        ↺ Reset
+                                    </button>
+                                )}
+                            </div>
+                        )}
+                    </div>
+
+                    {isFilterPanelOpen && (activeWorkspaceTab === 'gantt' || activeWorkspaceTab === 'list') && (
                         <GanttFilterPanel
                             dateFilter={dateFilter}
                             setDateFilter={setDateFilter}
@@ -2012,28 +2132,212 @@ const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading,
                         />
                     )}
 
-                    {filteredTasks.length > 0 ? (
-                        viewMode === 'gantt' ? (
+                    {/* TAB 1: GANTT FULL OVERVIEW (IMMEDIATELY VISIBLE ABOVE THE FOLD!) */}
+                    {activeWorkspaceTab === 'gantt' && (
+                        filteredTasks.length > 0 ? (
                             <SmartFamilyGantt tasks={filteredTasks} parameters={parameters} onTaskClick={setViewingSuccessorsOf} />
                         ) : (
+                            <div className="text-center py-14 rounded-2xl bg-white/[0.02] border border-white/[0.06]">
+                                <h3 className="text-base font-black text-slate-200">Aucune tâche dans ce filtre</h3>
+                                <p className="text-xs text-slate-400 mt-1">Réinitialisez les filtres pour afficher l&apos;ensemble du planning.</p>
+                            </div>
+                        )
+                    )}
+
+                    {/* TAB 2: DETAILED LIST */}
+                    {activeWorkspaceTab === 'list' && (
+                        filteredTasks.length > 0 ? (
                             <FamilyDetailedListView
                                 tasks={filteredTasks}
                                 onViewFamilyGantt={(title, tasks) => handleShowGantt(`Gantt pour : ${title}`, tasks)}
                             />
+                        ) : (
+                            <div className="text-center py-14 rounded-2xl bg-white/[0.02] border border-white/[0.06]">
+                                <h3 className="text-base font-black text-slate-200">Aucune tâche dans ce filtre</h3>
+                            </div>
                         )
-                    ) : (
-                        <div className="text-center py-16 bg-slate-800 rounded-lg">
-                            <h3 className="text-xl font-semibold text-slate-300">Aucun résultat trouvé</h3>
-                            <p className="text-slate-400 mt-2">Essayez d'ajuster vos filtres de recherche.</p>
+                    )}
+
+                    {/* TAB 3: JALONS CLÉS & AUTO-DETECTED CRITICAL PATH (NEVER EMPTY!) */}
+                    {activeWorkspaceTab === 'critical' && (
+                        <div className="space-y-5">
+                            {specialTasksToDisplay.length > 0 && (
+                                <SpecialTasksView tasks={specialTasksToDisplay} />
+                            )}
+
+                            <div className="space-y-3">
+                                <div className="flex items-center justify-between">
+                                    <div>
+                                        <h3 className="text-xs font-black uppercase tracking-widest text-red-300 flex items-center gap-2">
+                                            <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+                                            Séquence du Chemin Critique (0h de marge — {autoCriticalTasks.length} étapes)
+                                        </h3>
+                                        <p className="text-[11px] text-slate-400 mt-0.5">
+                                            Tout retard sur l&apos;une de ces tâches décale directement la date de fin de l&apos;arrêt. Cliquez une étape pour inspecter sa chaîne aval.
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsFlowStudioOpen(true)}
+                                        className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs font-black"
+                                    >
+                                        🚇 Ouvrir Carte Métro →
+                                    </button>
+                                </div>
+
+                                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                                    {autoCriticalTasks.map((ct, idx) => (
+                                        <button
+                                            key={ct.id}
+                                            type="button"
+                                            onClick={() => setViewingSuccessorsOf(ct)}
+                                            className="text-left p-3.5 rounded-2xl bg-red-500/[0.06] hover:bg-red-500/[0.12] border border-red-500/30 transition-all space-y-2"
+                                        >
+                                            <div className="flex items-start justify-between gap-2">
+                                                <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded bg-red-500 text-white">
+                                                    ÉTAPE #{idx + 1} · CRIT
+                                                </span>
+                                                <span className="text-[10px] font-mono text-slate-300">
+                                                    {ct.manpower}p · {ct.duration}h
+                                                </span>
+                                            </div>
+                                            <p className="text-xs font-black text-white leading-snug line-clamp-2">{ct.action}</p>
+                                            <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 pt-1 border-t border-white/[0.06]">
+                                                <span className="text-cyan-300 font-sans font-bold truncate max-w-[110px]">{ct.discipline}</span>
+                                                <span>
+                                                    {fmtShortDay(ct.startTime)} → {fmtShortDay(ct.endTime)}
+                                                </span>
+                                            </div>
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* TAB 4: SPECIAL HSE LISTS & EXPORTS HUB */}
+                    {activeWorkspaceTab === 'exports' && (
+                        <div className="space-y-5">
+                            <div>
+                                <h3 className="text-xs font-black uppercase tracking-widest text-slate-200 mb-3">
+                                    1. Rapports &amp; Diagrammes de Gantt (PDF)
+                                </h3>
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsPlanningExportModalOpen(true)}
+                                        className="text-left p-4 rounded-2xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-all"
+                                    >
+                                        <p className="text-xs font-black text-emerald-300">📥 Planning Complet par Famille</p>
+                                        <p className="text-[11px] text-slate-400 mt-1">Rapport PDF détaillé des interventions ordonnancées</p>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsProfGanttOpen(true)}
+                                        className="text-left p-4 rounded-2xl bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 transition-all"
+                                    >
+                                        <p className="text-xs font-black text-cyan-300">⛶ Gantt Global Pro (PDF &amp; Batch)</p>
+                                        <p className="text-[11px] text-slate-400 mt-1">Diagramme de Gantt complet, par plage ou découpage par poste</p>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsFlowStudioOpen(true)}
+                                        className="text-left p-4 rounded-2xl bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 transition-all"
+                                    >
+                                        <p className="text-xs font-black text-blue-300">🌊 Studio Flux, Mobilité &amp; Lissage (A3–A0)</p>
+                                        <p className="text-[11px] text-slate-400 mt-1">Carte Métro, Gantt Mobilité des Équipes &amp; Histogramme en PNG/PDF</p>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div>
+                                <h3 className="text-xs font-black uppercase tracking-widest text-slate-200 mb-3">
+                                    2. Listes Opérationnelles, HSE &amp; Permis (Aperçu + PDF / Excel)
+                                </h3>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                                    {[
+                                        {
+                                            label: 'Travaux Haut Risque (THR)',
+                                            count: thrTasksCount,
+                                            color: '#ef4444',
+                                            onClick: () => {
+                                                setHighRiskTasksForPreview(thrTasks);
+                                                setHighRiskModalTitle('Liste THR — Travaux à Haut Risque');
+                                                setIsHighRiskPreviewOpen(true);
+                                            },
+                                        },
+                                        {
+                                            label: 'Préparatifs & PDR Liées',
+                                            count: preparationsTasks.length,
+                                            color: '#10b981',
+                                            onClick: () => setSpecialListFilter({ isOpen: true, type: 'preparations' }),
+                                        },
+                                        {
+                                            label: 'Co-Activité SIMOPS',
+                                            count: simopsCount,
+                                            color: '#f59e0b',
+                                            onClick: () => { setSimopsTasksForPreview(simopsTasks); setIsSimopsPreviewOpen(true); },
+                                        },
+                                        {
+                                            label: 'Échafaudage Requis',
+                                            count: scaffoldingTasksCount,
+                                            color: '#06b6d4',
+                                            onClick: () => setSpecialListFilter({ isOpen: true, type: 'scaffolding' }),
+                                        },
+                                        {
+                                            label: 'Manutention & Levage',
+                                            count: handlingTasksCount,
+                                            color: '#6366f1',
+                                            onClick: () => setSpecialListFilter({ isOpen: true, type: 'handling' }),
+                                        },
+                                        ...dynamicPermits.map(p => ({
+                                            label: p.name,
+                                            count: p.count,
+                                            color: p.visual.hex,
+                                            onClick: () => setSpecialListFilter({ isOpen: true, type: p.listType }),
+                                        })),
+                                    ].map(item => (
+                                        <button
+                                            key={item.label}
+                                            type="button"
+                                            disabled={item.count === 0}
+                                            onClick={item.onClick}
+                                            style={{ borderColor: item.count > 0 ? `${item.color}50` : 'rgba(255,255,255,0.06)' }}
+                                            className="text-left p-3.5 rounded-2xl bg-white/[0.025] hover:bg-white/[0.06] border disabled:opacity-35 disabled:cursor-not-allowed transition-all flex items-center justify-between gap-2"
+                                        >
+                                            <div className="min-w-0">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
+                                                    <span className="text-xs font-black text-white truncate">{item.label}</span>
+                                                </div>
+                                                <span className="text-[10px] text-slate-400 mt-1 block">Voir &amp; Exporter →</span>
+                                            </div>
+                                            <span
+                                                className="text-lg font-mono font-black px-2.5 py-1 rounded-xl shrink-0"
+                                                style={{ backgroundColor: `${item.color}18`, color: item.color }}
+                                            >
+                                                {item.count}
+                                            </span>
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
                         </div>
                     )}
                 </div>
 
+                <ShutdownFlowStudioModal
+                    isOpen={isFlowStudioOpen}
+                    onClose={() => setIsFlowStudioOpen(false)}
+                    flowTasks={normalizeScheduledTasksForFlow(results.scheduledTasks)}
+                    shutdownStart={parameters.shutdownStart}
+                    shutdownEnd={parameters.shutdownEnd}
+                />
+
                 <GanttModal isOpen={!!ganttModalData} onClose={() => setGanttModalData(null)} title={ganttModalData?.title || ''} tasks={ganttModalData?.tasks || []} parameters={parameters} />
-                <DependencyChainModal isOpen={isDependencyModalOpen} onClose={() => setIsDependencyModalOpen(false)} tasks={results.scheduledTasks} />
                 <SuccessorsModal isOpen={!!viewingSuccessorsOf} onClose={() => setViewingSuccessorsOf(null)} sourceTask={viewingSuccessorsOf} allTasks={results.scheduledTasks} />
                 <HighRiskPreviewModal isOpen={isHighRiskPreviewOpen} onClose={() => { setIsHighRiskPreviewOpen(false); setHighRiskModalTitle(undefined); }} tasks={highRiskTasksForPreview} onDownload={handleExportHighRisk} onShare={handleShareHighRisk} modalTitle={highRiskModalTitle} onBack={() => { setIsHighRiskPreviewOpen(false); setHighRiskModalTitle(undefined); if (!highRiskModalTitle) setSpecialListFilter({ isOpen: true, type: 'highRisk' }); }} />
-                <ScheduledPreparationsModal isOpen={isScheduledPreparationsModalOpen} onClose={() => setIsScheduledPreparationsModalOpen(false)} tasks={preparationsTasksForPreview} customTitle={specialListCustomTitle} selectedColumns={specialListSelectedColumns} onBack={() => { setIsScheduledPreparationsModalOpen(false); setSpecialListFilter({ isOpen: true, type: 'preparations' }); }} />
+                <ScheduledPreparationsModal isOpen={isScheduledPreparationsModalOpen} onClose={() => setIsScheduledPreparationsModalOpen(false)} tasks={preparationsTasksForPreview} allTasks={results.scheduledTasks} customTitle={specialListCustomTitle} selectedColumns={specialListSelectedColumns} onBack={() => { setIsScheduledPreparationsModalOpen(false); setSpecialListFilter({ isOpen: true, type: 'preparations' }); }} />
 
                 <SimopsPreviewModal
                     isOpen={isSimopsPreviewOpen}

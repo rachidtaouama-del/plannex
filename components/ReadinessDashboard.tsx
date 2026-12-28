@@ -1,15 +1,26 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import type { SchedulingTaskData, PDRItem } from '../types';
-import { getUniquePermitNames, taskHasPermit, getTaskPermitReadiness, getPermitVisual, LEGACY_PERMITS, normalizePermitName } from '../services/permitUtils';
 import {
-    BarChart, Bar, XAxis, YAxis, Tooltip as RechartsTooltip,
-    ResponsiveContainer, ComposedChart, Line, Area,
+    getUniquePermitNames,
+    taskHasPermit,
+    getTaskPermitReadiness,
+    getPermitVisual,
+    LEGACY_PERMITS,
+    normalizePermitName,
+} from '../services/permitUtils';
+import {
+    XAxis,
+    YAxis,
+    Tooltip as RechartsTooltip,
+    ResponsiveContainer,
+    ComposedChart,
+    Line,
+    Area,
+    CartesianGrid,
 } from 'recharts';
-import CircularProgress from './CircularProgress';
 import { ReportExportMenu } from './ReportExportMenu';
 import { exportReadinessReportPDF } from '../services/executivePdfReportService';
 import { exportReadinessReportPPT } from '../services/executivePptReportService';
-
 
 interface ReadinessDashboardProps {
     tasks: SchedulingTaskData[];
@@ -20,468 +31,552 @@ interface ReadinessDashboardProps {
     onExportGlobalPPT?: () => Promise<void>;
 }
 
-
 interface KPIConfig {
     id: string;
     reqField?: string;
     readField?: string;
     permitName?: string;
+    isPdr?: boolean;
     label: string;
     color: string;
     icon: string;
 }
 
-const BASE_KPI_CONFIGS: KPIConfig[] = [
-    { id: 'scaffolding', reqField: 'Scaffolding Required', readField: 'Scaffolding Readiness', label: 'SCAFFOLDING', color: '#f59e0b', icon: 'M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10' },
-    { id: 'handling', reqField: 'Handling required', readField: 'Handling Readiness', label: 'HANDLING', color: '#10b981', icon: 'M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4' },
+const DISC_PALETTE = [
+    '#f59e0b',
+    '#10b981',
+    '#3b82f6',
+    '#8b5cf6',
+    '#ec4899',
+    '#06b6d4',
+    '#84cc16',
+    '#f97316',
+    '#14b8a6',
+    '#6366f1',
 ];
 
-const PERMIT_ICON_PATH = 'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z';
+const BASE_KPI_CONFIGS: KPIConfig[] = [
+    {
+        id: 'pdr',
+        isPdr: true,
+        label: 'Pièces de Rechange (PDR)',
+        color: '#0ea5e9',
+        icon: 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4',
+    },
+    {
+        id: 'scaffolding',
+        reqField: 'Scaffolding Required',
+        readField: 'Scaffolding Readiness',
+        label: 'Échafaudage',
+        color: '#f59e0b',
+        icon: 'M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10',
+    },
+    {
+        id: 'handling',
+        reqField: 'Handling required',
+        readField: 'Handling Readiness',
+        label: 'Manutention / Levage',
+        color: '#10b981',
+        icon: 'M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4',
+    },
+];
+
+const PERMIT_ICON_PATH =
+    'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z';
+
+const naturalCompare = (a: string, b: string) =>
+    a.localeCompare(b, 'fr', { numeric: true, sensitivity: 'base' });
 
 const isTaskRequiredForKPI = (t: SchedulingTaskData, cfg: KPIConfig): boolean => {
+    if (cfg.isPdr) return false;
     if (cfg.permitName) return taskHasPermit(t, cfg.permitName);
     const reqVal = t[cfg.reqField as keyof SchedulingTaskData];
     return typeof reqVal === 'string'
-        ? (reqVal.trim() !== '' && reqVal.trim() !== '0' && reqVal.toLowerCase() !== 'non')
-        : (reqVal === 1 || reqVal === true);
+        ? reqVal.trim() !== '' && reqVal.trim() !== '0' && reqVal.toLowerCase() !== 'non'
+        : reqVal === 1 || reqVal === true;
 };
 
 const isTaskReadyForKPI = (t: SchedulingTaskData, cfg: KPIConfig): boolean => {
+    if (cfg.isPdr) return false;
     if (cfg.permitName) return getTaskPermitReadiness(t, cfg.permitName) === 1;
     const readVal = t[cfg.readField as keyof SchedulingTaskData];
     return readVal === 1 || readVal === true || String(readVal).toLowerCase() === 'true' || String(readVal) === '1';
 };
 
-const CustomActiveDot = (props: any) => {
-    const { cx, cy, value } = props;
-    return (
-        <g>
-            <circle cx={cx} cy={cy} r={6} fill="#3b82f6" stroke="#06080C" strokeWidth={2} />
-            <rect x={cx - 24} y={cy - 34} width={48} height={22} fill="#3b82f6" rx={6} />
-            <text x={cx} y={cy - 19} fill="#ffffff" fontSize={11} fontWeight="900" textAnchor="middle">{value}%</text>
-        </g>
-    );
+const fmtShortDT = (raw?: string | Date | null) => {
+    if (!raw) return 'Non planifiée';
+    const d = raw instanceof Date ? raw : new Date(raw);
+    if (isNaN(d.getTime())) return 'Non planifiée';
+    return d.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 };
 
-export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({ tasks, pdrItems = [], onTaskUpdate, projectName, onExportGlobalPDF, onExportGlobalPPT }) => {
+export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({
+    tasks,
+    pdrItems = [],
+    onTaskUpdate,
+    projectName,
+    onExportGlobalPDF,
+    onExportGlobalPPT,
+}) => {
+    const [disciplineFilter, setDisciplineFilter] = useState<string>('ALL');
+    const [showNotApplicable, setShowNotApplicable] = useState<boolean>(false);
+    const [scurveResolution, setScurveResolution] = useState<number>(24); // 6, 12, 24, 168
+    const [showModuleScurve, setShowModuleScurve] = useState<boolean>(false);
+    const [actionFilter, setActionFilter] = useState<'ALL' | 'MISSING' | 'URGENT' | 'READY'>('MISSING');
+    const [actionSearch, setActionSearch] = useState<string>('');
+    const [briefCopied, setBriefCopied] = useState<boolean>(false);
+
+    // Build dynamic KPI modules (PDR + Échafaudage + Manutention + Dynamic Permits)
     const kpiConfigs = useMemo<KPIConfig[]>(() => {
         const permitNames = getUniquePermitNames(tasks);
         const dynamicPermitKPIs: KPIConfig[] = permitNames.map((name, idx) => ({
             id: `permit_${idx}`,
             permitName: name,
-            label: name.toUpperCase(),
+            label: name,
             color: getPermitVisual(name, idx).hex,
             icon: PERMIT_ICON_PATH,
         }));
-        return [
-            BASE_KPI_CONFIGS[0],
-            BASE_KPI_CONFIGS[1],
-            ...dynamicPermitKPIs,
-        ];
+        return [...BASE_KPI_CONFIGS, ...dynamicPermitKPIs];
     }, [tasks]);
 
-    const [selectedKPI, setSelectedKPI] = useState<string>(BASE_KPI_CONFIGS[0].id);
-    const [drillDownMode, setDrillDownMode] = useState<boolean>(false);
-    const [scurveResolution, setScurveResolution] = useState<number>(24); // hours
-    const [popupTaskDetails, setPopupTaskDetails] = useState<any | null>(null);
-    const [fbSearch, setFbSearch] = useState<string>('');
-    const [fbSort, setFbSort] = useState<'worst' | 'best' | 'missing' | 'name'>('worst');
+    // Earliest shutdown start timestamp (for T-Minus countdown & 48h Urgency Detection!)
+    const shutdownAnchorMs = useMemo(() => {
+        const starts = tasks
+            .map(t => (t['START DATE'] ? new Date(t['START DATE']).getTime() : NaN))
+            .filter(ms => !isNaN(ms));
+        return starts.length > 0 ? Math.min(...starts) : null;
+    }, [tasks]);
 
-    // Compute Metrics with Critical Path awareness
+    const tMinusInfo = useMemo(() => {
+        if (!shutdownAnchorMs) return null;
+        const diffDays = Math.ceil((shutdownAnchorMs - Date.now()) / 86_400_000);
+        const startLabel = new Date(shutdownAnchorMs).toLocaleDateString('fr-FR', {
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+        });
+        return {
+            startLabel,
+            badge: diffDays > 0 ? `J-${diffDays}` : diffDays === 0 ? 'J0 · Aujourd’hui' : `J+${Math.abs(diffDays)}`,
+        };
+    }, [shutdownAnchorMs]);
+
+    const isTaskUrgent48h = (t: SchedulingTaskData): boolean => {
+        if (t.isCritical || t.isKeyEvent) return true;
+        if (!shutdownAnchorMs || !t['START DATE']) return false;
+        const ms = new Date(t['START DATE']).getTime();
+        return !isNaN(ms) && ms <= shutdownAnchorMs + 48 * 3_600_000;
+    };
+
+    // Map OT -> Discipline so PDR items can also be filtered by discipline when linked!
+    const otToDiscipline = useMemo(() => {
+        const m = new Map<string, string>();
+        tasks.forEach(t => {
+            if (t.OT) m.set(String(t.OT).trim(), t.DISCIPLINE || 'Autre');
+        });
+        return m;
+    }, [tasks]);
+
+    // Per-discipline readiness summary for the "Qui doit agir ?" filter strip
+    const disciplineSummaries = useMemo(() => {
+        const discs = Array.from(new Set(tasks.map(t => t.DISCIPLINE || 'Autre'))).sort(naturalCompare);
+        return discs.map((d, idx) => {
+            let req = 0;
+            let rdy = 0;
+            const dTasks = tasks.filter(t => (t.DISCIPLINE || 'Autre') === d);
+            dTasks.forEach(t => {
+                kpiConfigs.forEach(cfg => {
+                    if (cfg.isPdr) return;
+                    if (isTaskRequiredForKPI(t, cfg)) {
+                        req++;
+                        if (isTaskReadyForKPI(t, cfg)) rdy++;
+                    }
+                });
+            });
+            pdrItems.forEach(p => {
+                const pDisc = p.otRef ? otToDiscipline.get(String(p.otRef).trim()) : undefined;
+                if (pDisc === d) {
+                    req++;
+                    if (p.readiness === 1) rdy++;
+                }
+            });
+            return {
+                name: d,
+                color: DISC_PALETTE[idx % DISC_PALETTE.length],
+                required: req,
+                ready: rdy,
+                missing: req - rdy,
+                pct: req > 0 ? Math.round((rdy / req) * 100) : 100,
+            };
+        });
+    }, [tasks, pdrItems, kpiConfigs, otToDiscipline]);
+
+    // Filtered tasks & PDR items according to active Discipline filter
+    const filteredTasks = useMemo(
+        () => (disciplineFilter === 'ALL' ? tasks : tasks.filter(t => (t.DISCIPLINE || 'Autre') === disciplineFilter)),
+        [tasks, disciplineFilter]
+    );
+
+    const filteredPdrItems = useMemo(() => {
+        if (disciplineFilter === 'ALL') return pdrItems;
+        return pdrItems.filter(p => {
+            const d = p.otRef ? otToDiscipline.get(String(p.otRef).trim()) : undefined;
+            return d === disciplineFilter;
+        });
+    }, [pdrItems, disciplineFilter, otToDiscipline]);
+
+    // ── COMPUTE METRICS PER MODULE + GLOBAL GO/NO-GO ─────────────────────────
     const kpiStats = useMemo(() => {
         let globalRequired = 0;
         let globalReady = 0;
-        let criticalRequired = 0;
-        let criticalReady = 0;
+        let urgentBlockers = 0;
 
         const series = kpiConfigs.map(config => {
+            if (config.isPdr) {
+                const required = filteredPdrItems.length;
+                const ready = filteredPdrItems.filter(p => p.readiness === 1).length;
+                const missing = required - ready;
+                globalRequired += required;
+                globalReady += ready;
+                return {
+                    ...config,
+                    required,
+                    ready,
+                    missing,
+                    urgentMissing: 0,
+                    percent: required > 0 ? Math.round((ready / required) * 100) : -1,
+                    isApplicable: required > 0,
+                };
+            }
+
             let required = 0;
             let ready = 0;
-            let critReq = 0;
-            let critReady = 0;
-            let isApplicable = false;
+            let urgentMissing = 0;
 
-            tasks.forEach(t => {
-                const isRequired = isTaskRequiredForKPI(t, config);
-
-                if (isRequired) {
-                    isApplicable = true;
+            filteredTasks.forEach(t => {
+                if (isTaskRequiredForKPI(t, config)) {
                     required++;
                     globalRequired++;
-
                     const isReady = isTaskReadyForKPI(t, config);
-
                     if (isReady) {
                         ready++;
                         globalReady++;
-                    }
-
-                    if (t.isCritical) {
-                        critReq++;
-                        criticalRequired++;
-                        if (isReady) {
-                            critReady++;
-                            criticalReady++;
-                        }
+                    } else if (isTaskUrgent48h(t)) {
+                        urgentMissing++;
+                        urgentBlockers++;
                     }
                 }
             });
-
-            const percent = required > 0 ? Math.round((ready / required) * 100) : (isApplicable ? 100 : -1);
 
             return {
                 ...config,
                 required,
                 ready,
-                percent,
-                isApplicable,
                 missing: required - ready,
-                critReq,
-                critReady
+                urgentMissing,
+                percent: required > 0 ? Math.round((ready / required) * 100) : -1,
+                isApplicable: required > 0,
             };
         });
 
-        // ── Include spare parts (PDR) in global readiness ──
-        const pdrTotal = pdrItems.length;
-        const pdrReady = pdrItems.filter(p => p.readiness === 1).length;
-        globalRequired += pdrTotal;
-        globalReady += pdrReady;
-
-        const globalPercent = globalRequired > 0 ? Math.round((globalReady / globalRequired) * 100) : 0;
-        const criticalPercent = criticalRequired > 0 ? Math.round((criticalReady / criticalRequired) * 100) : 100;
+        const globalPercent = globalRequired > 0 ? Math.round((globalReady / globalRequired) * 100) : 100;
+        const globalMissing = Math.max(0, globalRequired - globalReady);
+        const activeModulesCount = series.filter(s => s.isApplicable).length;
 
         return {
             globalRequired,
             globalReady,
+            globalMissing,
             globalPercent,
-            criticalRequired,
-            criticalReady,
-            criticalPercent,
-            pdrTotal,
-            pdrReady,
-            series
+            urgentBlockers,
+            activeModulesCount,
+            series,
         };
-    }, [tasks, pdrItems, kpiConfigs]);
+    }, [filteredTasks, filteredPdrItems, kpiConfigs, shutdownAnchorMs]);
 
-    const drillDownTasks = useMemo(() => {
-        const config = kpiConfigs.find(c => c.id === selectedKPI);
-        if (!config) return [];
-        return tasks.filter(t => isTaskRequiredForKPI(t, config)).map(t => ({
-            ...t,
-            isReady: isTaskReadyForKPI(t, config)
-        }));
-    }, [tasks, selectedKPI, kpiConfigs]);
-
-    const toggleReadiness = (taskId: number) => {
-        const config = kpiConfigs.find(c => c.id === selectedKPI);
-        if (!config || !onTaskUpdate) return;
-
-        const task = tasks.find(t => t.id === taskId);
-        if (!task) return;
-
-        const currentIsReady = isTaskReadyForKPI(task, config);
-        const nextVal = currentIsReady ? 0 : 1;
-
-        if (config.permitName) {
-            const targetLow = normalizePermitName(config.permitName).toLowerCase();
-            const existing = Array.isArray(task.permitRecords) ? [...task.permitRecords] : [];
-            const idx = existing.findIndex(pr => normalizePermitName(pr.permitName).toLowerCase() === targetLow);
-            if (idx >= 0) {
-                existing[idx] = { ...existing[idx], readiness: nextVal };
-            } else {
-                existing.push({ OT: String(task.OT || '').trim(), permitName: config.permitName, readiness: nextVal });
-            }
-            const updates: Partial<SchedulingTaskData> = { permitRecords: existing };
-            // Also sync legacy readiness field if matching one of the 5 legacy permits
-            const lp = LEGACY_PERMITS.find(l => l.match(targetLow));
-            if (lp) (updates as any)[lp.readField] = nextVal;
-            onTaskUpdate(taskId, updates);
-            return;
+    // Auto-select the MOST CRITICAL active module (highest missing count) — NEVER open an empty 0/0 module!
+    const [selectedKPI, setSelectedKPI] = useState<string>('');
+    useEffect(() => {
+        const currentStat = kpiStats.series.find(s => s.id === selectedKPI);
+        if (currentStat && currentStat.isApplicable) return;
+        const activeSorted = [...kpiStats.series]
+            .filter(s => s.isApplicable)
+            .sort((a, b) => b.missing - a.missing || b.required - a.required);
+        if (activeSorted.length > 0) {
+            setSelectedKPI(activeSorted[0].id);
+        } else if (kpiConfigs.length > 0) {
+            setSelectedKPI(kpiConfigs[0].id);
         }
+    }, [kpiStats.series, selectedKPI, kpiConfigs]);
 
-        if (config.readField) {
-            onTaskUpdate(taskId, {
-                [config.readField]: nextVal
-            });
+    // GO / NO-GO Executive Decision Status
+    const decisionStatus = useMemo(() => {
+        if (kpiStats.globalRequired === 0) {
+            return { label: 'AUCUN PRÉREQUIS', color: '#94a3b8', bg: 'bg-slate-500/15', border: 'border-slate-500/30', icon: '⚪' };
         }
-    };
+        if (kpiStats.globalPercent >= 95 && kpiStats.urgentBlockers === 0) {
+            return { label: 'GO ARRÊT', color: '#10b981', bg: 'bg-emerald-500/15', border: 'border-emerald-500/40', icon: '🟢' };
+        }
+        if (kpiStats.globalPercent >= 70) {
+            return { label: 'VIGILANCE', color: '#f59e0b', bg: 'bg-amber-500/15', border: 'border-amber-500/40', icon: '🟡' };
+        }
+        return { label: 'NO-GO', color: '#ef4444', bg: 'bg-red-500/15', border: 'border-red-500/40', icon: '🔴' };
+    }, [kpiStats.globalPercent, kpiStats.urgentBlockers, kpiStats.globalRequired]);
 
-    const familyBreakdown = useMemo(() => {
-        const config = kpiConfigs.find(c => c.id === selectedKPI);
-        if (!config) return [];
-
-        const familyMap: Record<string, { family: string; required: number; ready: number; missing: number; criticalCount: number }> = {};
-
-        tasks.forEach(t => {
-            const familyName = t.FAMILLE || 'SYSTEM';
-
-            if (isTaskRequiredForKPI(t, config)) {
-                if (!familyMap[familyName]) {
-                    familyMap[familyName] = { family: familyName, required: 0, ready: 0, missing: 0, criticalCount: 0 };
-                }
-                familyMap[familyName].required++;
-                if (t.isCritical) familyMap[familyName].criticalCount++;
-
-                if (isTaskReadyForKPI(t, config)) familyMap[familyName].ready++;
-                else familyMap[familyName].missing++;
+    // ── S-CURVE ENGINE ───────────────────────────────────────────────────────
+    const globalScurve = useMemo(() => {
+        const datePoints: number[] = [];
+        filteredTasks.forEach(t => {
+            if (t['START DATE']) {
+                const ms = new Date(t['START DATE']).getTime();
+                if (!isNaN(ms)) datePoints.push(ms);
             }
         });
-
-        return Object.values(familyMap).sort((a, b) => b.required - a.required);
-    }, [tasks, selectedKPI, kpiConfigs]);
-
-    const radarData = useMemo(() => {
-        return kpiStats.series
-            .filter(item => item.isApplicable) // Only show applicable KPIs on radar
-            .map(item => ({
-                subject: item.label,
-                A: item.percent,
-                fullMark: 100
-            }));
-    }, [kpiStats]);
-
-    // ── S-Curve data: per-KPI planned+ready per time bucket ──────────────
-    const getScurveData = (resolutionHours: number) => {
-        const datePoints: number[] = [];
-        tasks.forEach(t => { if (t["START DATE"]) datePoints.push(new Date(t["START DATE"]).getTime()); });
         if (datePoints.length === 0) return [];
 
         const minDate = Math.min(...datePoints);
         const maxDate = Math.max(...datePoints);
-        const resMs = resolutionHours * 3600000;
+        const resMs = scurveResolution * 3_600_000;
         const timeline: number[] = [];
         for (let ts = minDate; ts <= maxDate + resMs; ts += resMs) timeline.push(ts);
 
-        // Also include global spare parts from pdrItems prop
         return timeline.map(ts => {
             const point: Record<string, any> = {
                 timestamp: ts,
-                dateLabel: new Date(ts).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }) +
-                    (resolutionHours < 24 ? ' ' + new Date(ts).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : ''),
-                planned: 0, ready: 0,
+                dateLabel:
+                    new Date(ts).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }) +
+                    (scurveResolution < 24
+                        ? ' ' + new Date(ts).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
+                        : ''),
+                planned: 0,
+                ready: 0,
             };
-            kpiConfigs.forEach(cfg => { point[`${cfg.id}_planned`] = 0; point[`${cfg.id}_ready`] = 0; });
-            point['pdr_planned'] = 0; point['pdr_ready'] = 0;
+            kpiConfigs.forEach(cfg => {
+                point[`${cfg.id}_planned`] = 0;
+                point[`${cfg.id}_ready`] = 0;
+            });
 
-            tasks.forEach(t => {
-                if (!t["START DATE"] || new Date(t["START DATE"]).getTime() > ts) return;
+            filteredTasks.forEach(t => {
+                if (!t['START DATE']) return;
+                const stMs = new Date(t['START DATE']).getTime();
+                if (isNaN(stMs) || stMs > ts) return;
                 kpiConfigs.forEach(cfg => {
+                    if (cfg.isPdr) return;
                     if (isTaskRequiredForKPI(t, cfg)) {
-                        point[`${cfg.id}_planned`]++; point.planned++;
-                        if (isTaskReadyForKPI(t, cfg)) { point[`${cfg.id}_ready`]++; point.ready++; }
+                        point[`${cfg.id}_planned`]++;
+                        point.planned++;
+                        if (isTaskReadyForKPI(t, cfg)) {
+                            point[`${cfg.id}_ready`]++;
+                            point.ready++;
+                        }
                     }
                 });
             });
 
-            // Use global pdrItems for spare parts (correct source of truth)
-            pdrItems.forEach(p => {
-                point['pdr_planned']++; point.planned++;
-                if (p.readiness === 1) { point['pdr_ready']++; point.ready++; }
+            filteredPdrItems.forEach(p => {
+                point['pdr_planned']++;
+                point.planned++;
+                if (p.readiness === 1) {
+                    point['pdr_ready']++;
+                    point.ready++;
+                }
             });
 
             point.gap = Math.max(0, point.planned - point.ready);
             point.readinessPct = point.planned > 0 ? Math.round((point.ready / point.planned) * 100) : 0;
             return point;
         });
+    }, [filteredTasks, filteredPdrItems, kpiConfigs, scurveResolution]);
+
+    // Active Module Tasks (sorted by Urgency: Missing first, then earliest START DATE!)
+    const activeConfig = kpiConfigs.find(c => c.id === selectedKPI) || kpiConfigs[0];
+    const activeStat = kpiStats.series.find(s => s.id === selectedKPI);
+
+    const activeModuleTasks = useMemo(() => {
+        if (!activeConfig || activeConfig.isPdr) return [];
+        const q = actionSearch.trim().toLowerCase();
+        return filteredTasks
+            .filter(t => isTaskRequiredForKPI(t, activeConfig))
+            .map(t => {
+                const isReady = isTaskReadyForKPI(t, activeConfig);
+                const urgent = isTaskUrgent48h(t);
+                const startMs = t['START DATE'] ? new Date(t['START DATE']).getTime() : Number.MAX_SAFE_INTEGER;
+                return { ...t, isReady, urgent, startMs };
+            })
+            .filter(t => {
+                if (actionFilter === 'MISSING' && t.isReady) return false;
+                if (actionFilter === 'READY' && !t.isReady) return false;
+                if (actionFilter === 'URGENT' && (!t.urgent || t.isReady)) return false;
+                if (
+                    q &&
+                    !(t['GLOBAL TASKS'] || '').toLowerCase().includes(q) &&
+                    !(t.FAMILLE || '').toLowerCase().includes(q) &&
+                    !(t.DISCIPLINE || '').toLowerCase().includes(q) &&
+                    !String(t.OT || '').toLowerCase().includes(q)
+                ) {
+                    return false;
+                }
+                return true;
+            })
+            .sort((a, b) => {
+                if (a.isReady !== b.isReady) return a.isReady ? 1 : -1; // Missing FIRST
+                if (a.urgent !== b.urgent) return a.urgent ? -1 : 1; // Urgent 48h FIRST
+                return a.startMs - b.startMs; // Earliest start date FIRST
+            });
+    }, [filteredTasks, activeConfig, actionFilter, actionSearch, shutdownAnchorMs]);
+
+    const activeModulePdrItems = useMemo(() => {
+        if (!activeConfig?.isPdr) return [];
+        const q = actionSearch.trim().toLowerCase();
+        return filteredPdrItems
+            .filter(p => {
+                const isReady = p.readiness === 1;
+                if (actionFilter === 'MISSING' && isReady) return false;
+                if (actionFilter === 'READY' && !isReady) return false;
+                if (
+                    q &&
+                    !String(p.sparePart || '').toLowerCase().includes(q) &&
+                    !String(p.OT || p.otRef || '').toLowerCase().includes(q)
+                ) {
+                    return false;
+                }
+                return true;
+            })
+            .sort((a, b) => (a.readiness === 1 ? 1 : 0) - (b.readiness === 1 ? 1 : 0));
+    }, [filteredPdrItems, activeConfig, actionFilter, actionSearch]);
+
+    // 1-Click Readiness Toggle (Single Task)
+    const toggleTaskReadiness = (taskId: number, forceValue?: 0 | 1) => {
+        if (!activeConfig || activeConfig.isPdr || !onTaskUpdate) return;
+        const task = tasks.find(t => t.id === taskId);
+        if (!task) return;
+
+        const currentIsReady = isTaskReadyForKPI(task, activeConfig);
+        const nextVal: 0 | 1 = forceValue !== undefined ? forceValue : currentIsReady ? 0 : 1;
+
+        if (activeConfig.permitName) {
+            const targetLow = normalizePermitName(activeConfig.permitName).toLowerCase();
+            const existing = Array.isArray(task.permitRecords) ? [...task.permitRecords] : [];
+            const idx = existing.findIndex(pr => normalizePermitName(pr.permitName).toLowerCase() === targetLow);
+            if (idx >= 0) {
+                existing[idx] = { ...existing[idx], readiness: nextVal };
+            } else {
+                existing.push({ OT: String(task.OT || '').trim(), permitName: activeConfig.permitName, readiness: nextVal });
+            }
+            const updates: Partial<SchedulingTaskData> = { permitRecords: existing };
+            const lp = LEGACY_PERMITS.find(l => l.match(targetLow));
+            if (lp) (updates as any)[lp.readField] = nextVal;
+            onTaskUpdate(taskId, updates);
+            return;
+        }
+
+        if (activeConfig.readField) {
+            onTaskUpdate(taskId, { [activeConfig.readField]: nextVal });
+        }
     };
 
-    const globalScurve = useMemo(() => getScurveData(scurveResolution), [tasks, scurveResolution]);
-    const kpiScurve = useMemo(() => getScurveData(scurveResolution), [tasks, scurveResolution, selectedKPI]);
-
-    const missionStatus = kpiStats.criticalPercent < 100 ? 'AT RISK' : kpiStats.globalPercent < 50 ? 'PREPARING' : 'OPERATIONAL';
-
-    // ── PDF Export ─────────────────────────────────────────────────────────
-    const handleExportPDF = () => {
-        const now = new Date();
-        const dateStr = now.toLocaleDateString('fr-FR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-        const timeStr = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-        const existingFrame = document.getElementById('readiness-pdf-iframe');
-        if (existingFrame) existingFrame.remove();
-        const iframe = document.createElement('iframe');
-        iframe.id = 'readiness-pdf-iframe';
-        iframe.style.cssText = 'position:fixed;top:-9999px;left:-9999px;width:1280px;height:900px;border:none;visibility:hidden;';
-        document.body.appendChild(iframe);
-        const iDoc = iframe.contentDocument || (iframe.contentWindow as any)?.document;
-        if (!iDoc) { iframe.remove(); return; }
-
-        const applicableKPIs = kpiStats.series.filter(k => k.isApplicable);
-        const kpiCardsHtml = applicableKPIs.map(k => {
-            const sc = k.percent === 100 ? '#10b981' : k.percent > 60 ? '#3b82f6' : k.percent > 30 ? '#f59e0b' : '#ef4444';
-            return `<div style="background:rgba(255,255,255,0.02);border:1.5px solid ${sc}30;border-top:3px solid ${sc};border-radius:14px;padding:16px;">
-                <div style="font-size:7px;font-weight:900;color:${sc};text-transform:uppercase;letter-spacing:2px;margin-bottom:8px;">${k.label}</div>
-                <div style="font-size:32px;font-weight:900;color:${sc};line-height:1;margin-bottom:4px;">${k.percent === -1 ? 'N/A' : k.percent + '%'}</div>
-                <div style="font-size:8px;color:#64748b;font-weight:700;">${k.ready} / ${k.required} prêts</div>
-                ${k.missing > 0 ? `<div style="margin-top:6px;font-size:7px;font-weight:900;color:${sc};background:${sc}15;padding:3px 8px;border-radius:99px;display:inline-block;">${k.missing} manquant${k.missing > 1 ? 's' : ''}</div>` : '<div style="margin-top:6px;font-size:7px;font-weight:900;color:#10b981;">✓ Complet</div>'}
-                <div style="margin-top:8px;height:3px;background:rgba(255,255,255,0.06);border-radius:2px;overflow:hidden;"><div style="width:${Math.max(0, k.percent)}%;height:100%;background:${sc};border-radius:2px;"></div></div>
-            </div>`;
-        }).join('');
-
-        // S-Curve bars (last 12 points)
-        const sCurvePoints = globalScurve.slice(-12);
-        const maxVal = Math.max(...sCurvePoints.map(p => p.planned), 1);
-        const scBarsHtml = sCurvePoints.map(p => {
-            const phPct = Math.round((p.planned / maxVal) * 100);
-            const rhPct = Math.round((p.ready / maxVal) * 100);
-            return `<div style="display:flex;flex-direction:column;align-items:center;gap:4px;flex:1;">
-                <div style="display:flex;align-items:flex-end;gap:2px;height:80px;">
-                    <div style="width:10px;background:rgba(239,68,68,0.3);border-radius:2px 2px 0 0;height:${phPct}%;"></div>
-                    <div style="width:10px;background:#10b981;border-radius:2px 2px 0 0;height:${rhPct}%;box-shadow:0 0 6px #10b98180;"></div>
-                </div>
-                <div style="font-size:7px;color:#475569;font-weight:700;text-align:center;">${p.dateLabel}</div>
-            </div>`;
-        }).join('');
-
-        const pdrRowsHtml = pdrItems.slice(0, 30).map(p => {
-            const sc = p.readiness === 1 ? '#10b981' : '#ef4444';
-            return `<tr><td style="padding:8px 12px;font-size:8px;font-weight:700;color:#94a3b8;border-bottom:1px solid rgba(255,255,255,0.03);">${p.sparePart || '—'}</td>
-                <td style="padding:8px 12px;font-size:8px;color:#64748b;border-bottom:1px solid rgba(255,255,255,0.03);">${p.otRef || '—'}</td>
-                <td style="padding:8px 12px;font-size:8px;color:#64748b;border-bottom:1px solid rgba(255,255,255,0.03);">${p.qty || '—'} ${p.unite || ''}</td>
-                <td style="padding:8px 12px;font-size:9px;font-weight:900;color:${sc};border-bottom:1px solid rgba(255,255,255,0.03);">${p.readiness === 1 ? '✓ PRÊT' : '✗ MANQUANT'}</td></tr>`;
-        }).join('');
-
-        const statusColor = missionStatus === 'AT RISK' ? '#ef4444' : missionStatus === 'PREPARING' ? '#f59e0b' : '#10b981';
-
-        iDoc.write(`<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><title>Readiness Report — PlanneX</title>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;900&family=JetBrains+Mono:wght@700&display=swap" rel="stylesheet">
-<style>@page{size:A3 landscape;margin:0}*{margin:0;padding:0;box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}body{font-family:'Inter',sans-serif;background:#020617;color:#f8fafc}.page{width:420mm;min-height:297mm;position:relative;page-break-after:always;overflow:hidden}</style></head><body>
-<!-- PAGE 1: COVER -->
-<div class="page" style="background:radial-gradient(ellipse at 60% 10%,#0d3b1e 0%,#051228 30%,#020617 65%);display:flex;flex-direction:column;">
-  <div style="position:absolute;inset:0;background-image:linear-gradient(rgba(16,185,129,0.03) 1px,transparent 1px),linear-gradient(90deg,rgba(16,185,129,0.03) 1px,transparent 1px);background-size:28px 28px;"></div>
-  <div style="padding:48px 72px 0;display:flex;justify-content:space-between;align-items:flex-start;position:relative;z-index:2;">
-    <div><div style="font-size:24px;font-weight:900;letter-spacing:-2px;color:#fff;">Planne<span style="color:#10b981;">X</span></div><div style="font-size:7px;font-weight:700;color:#1e3a5f;letter-spacing:4px;text-transform:uppercase;">Industrial Intelligence Platform</div></div>
-    <div style="background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.25);border-radius:99px;padding:8px 28px;font-size:8px;font-weight:900;color:#10b981;letter-spacing:4px;text-transform:uppercase;">📊 Readiness Report</div>
-  </div>
-  <div style="padding:36px 72px;flex:1;display:flex;flex-direction:column;justify-content:center;position:relative;z-index:2;">
-    <div style="font-size:8px;font-weight:900;color:#10b981;letter-spacing:6px;text-transform:uppercase;margin-bottom:12px;display:flex;align-items:center;gap:8px;"><span style="display:block;width:18px;height:2px;background:#10b981;"></span>Rapport de Préparation Stratégique</div>
-    <div style="font-size:64px;font-weight:900;line-height:0.9;letter-spacing:-4px;color:#fff;margin-bottom:14px;">READINESS<br><span style="color:#10b981;">CONTROL</span> CENTER</div>
-    <div style="font-size:13px;font-weight:500;color:#475569;max-width:520px;line-height:1.5;margin-bottom:40px;">Bilan complet de l'état de préparation de l'arrêt — permis, ressources, pièces de rechange et indicateurs de performance opérationnelle.</div>
-    <div style="display:flex;gap:16px;flex-wrap:wrap;">
-      ${[
-                { icon: '📋', val: kpiStats.globalRequired, lbl: 'Éléments<br>Requis', c: '#94a3b8' },
-                { icon: '✅', val: kpiStats.globalReady, lbl: 'Éléments<br>Prêts', c: '#10b981' },
-                { icon: '⚠', val: kpiStats.globalRequired - kpiStats.globalReady, lbl: 'Éléments<br>Manquants', c: '#ef4444' },
-                { icon: '🔩', val: kpiStats.pdrTotal, lbl: 'Pièces de<br>Rechange', c: '#0ea5e9' },
-                { icon: '✓', val: kpiStats.pdrReady, lbl: 'PDR<br>Disponibles', c: '#10b981' },
-                { icon: '📈', val: kpiStats.globalPercent + '%', lbl: 'Readiness<br>Globale', c: statusColor },
-            ].map(s => `<div style="width:130px;background:rgba(255,255,255,0.02);border:1.5px solid ${s.c}25;border-radius:18px;padding:20px 14px;text-align:center;position:relative;overflow:hidden;">
-        <div style="position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,transparent,${s.c},transparent);"></div>
-        <div style="font-size:16px;margin-bottom:6px;">${s.icon}</div>
-        <div style="font-size:32px;font-weight:900;line-height:1;color:${s.c};margin-bottom:4px;">${s.val}</div>
-        <div style="font-size:7px;font-weight:900;color:#334155;text-transform:uppercase;letter-spacing:2px;line-height:1.4;">${s.lbl}</div>
-      </div>`).join('')}
-    </div>
-  </div>
-  <div style="padding:0 72px 40px;position:relative;z-index:2;display:flex;justify-content:space-between;align-items:flex-end;">
-    <div style="display:flex;align-items:center;gap:14px;">
-      <div style="width:48px;height:48px;border-radius:50%;border:3px solid ${statusColor};display:flex;align-items:center;justify-content:center;position:relative;">
-        <div style="font-size:10px;font-weight:900;color:${statusColor};">${kpiStats.globalPercent}%</div>
-      </div>
-      <div><div style="font-size:7px;font-weight:900;color:#1e293b;letter-spacing:3px;text-transform:uppercase;">Statut Mission</div>
-      <div style="font-size:20px;font-weight:900;color:${statusColor};letter-spacing:-1px;">${missionStatus}</div></div>
-    </div>
-    <div style="font-size:8px;font-weight:700;color:#1e293b;text-align:right;line-height:1.8;">Généré le ${dateStr} à ${timeStr}<br>PlanneX · Rapport Readiness · Confidentiel</div>
-  </div>
-</div>
-<!-- PAGE 2: KPI DETAILS + S-CURVE -->
-<div class="page" style="background:#020617;">
-  <div style="padding:28px 56px 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid rgba(255,255,255,0.04);">
-    <div><div style="font-size:7px;font-weight:900;color:#10b981;letter-spacing:5px;text-transform:uppercase;">Analyse par Paramètre</div>
-    <div style="font-size:22px;font-weight:900;color:#fff;margin-top:2px;">Tableau de Bord des KPI de Préparation</div></div>
-    <div style="display:flex;align-items:center;gap:8px;background:rgba(${missionStatus === 'AT RISK' ? '239,68,68' : '16,185,129'},0.1);border:1px solid rgba(${missionStatus === 'AT RISK' ? '239,68,68' : '16,185,129'},0.25);border-radius:99px;padding:8px 20px;">
-      <div style="width:7px;height:7px;border-radius:50%;background:${statusColor};"></div>
-      <div style="font-size:9px;font-weight:900;color:${statusColor};letter-spacing:2px;text-transform:uppercase;">${missionStatus}</div>
-    </div>
-  </div>
-  <!-- KPI Grid -->
-  <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px;padding:18px 56px 0;">${kpiCardsHtml}</div>
-  <!-- PDR Card -->
-  <div style="margin:14px 56px 0;background:rgba(14,165,233,0.05);border:1.5px solid rgba(14,165,233,0.2);border-top:3px solid #0ea5e9;border-radius:14px;padding:16px;display:flex;align-items:center;gap:24px;">
-    <div><div style="font-size:7px;font-weight:900;color:#0ea5e9;text-transform:uppercase;letter-spacing:2px;margin-bottom:8px;">🔩 PIÈCES DE RECHANGE (PDR)</div>
-    <div style="font-size:32px;font-weight:900;color:#0ea5e9;line-height:1;">${kpiStats.pdrTotal > 0 ? Math.round((kpiStats.pdrReady / kpiStats.pdrTotal) * 100) + '%' : 'N/A'}</div></div>
-    <div style="width:1px;height:40px;background:rgba(255,255,255,0.05);"></div>
-    <div style="display:flex;gap:28px;">
-      <div><div style="font-size:7px;color:#334155;font-weight:900;text-transform:uppercase;letter-spacing:2px;">Total PDR</div><div style="font-size:20px;font-weight:900;color:#f8fafc;">${kpiStats.pdrTotal}</div></div>
-      <div><div style="font-size:7px;color:#334155;font-weight:900;text-transform:uppercase;letter-spacing:2px;">Disponibles</div><div style="font-size:20px;font-weight:900;color:#10b981;">${kpiStats.pdrReady}</div></div>
-      <div><div style="font-size:7px;color:#334155;font-weight:900;text-transform:uppercase;letter-spacing:2px;">Manquantes</div><div style="font-size:20px;font-weight:900;color:#ef4444;">${kpiStats.pdrTotal - kpiStats.pdrReady}</div></div>
-    </div>
-    <div style="flex:1;margin-left:16px;"><div style="font-size:7px;color:#334155;font-weight:900;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">Taux de disponibilité PDR</div>
-    <div style="height:6px;background:rgba(255,255,255,0.04);border-radius:3px;overflow:hidden;"><div style="width:${kpiStats.pdrTotal > 0 ? Math.round((kpiStats.pdrReady / kpiStats.pdrTotal) * 100) : 0}%;height:100%;background:#0ea5e9;border-radius:3px;"></div></div></div>
-  </div>
-  <!-- S-Curve mini -->
-  <div style="margin:14px 56px 0;background:rgba(255,255,255,0.02);border:1px solid rgba(255,255,255,0.05);border-radius:14px;padding:16px 20px;">
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
-      <div><div style="font-size:7px;font-weight:900;color:#10b981;letter-spacing:4px;text-transform:uppercase;">Courbe S de Readiness Globale</div>
-      <div style="font-size:8px;color:#334155;font-weight:700;margin-top:2px;">Planifié (rouge) vs Prêt (vert) — cumul</div></div>
-      <div style="display:flex;gap:12px;align-items:center;">
-        <div style="display:flex;align-items:center;gap:4px;"><div style="width:14px;height:2px;background:#ef4444;border-top:2px dashed #ef4444;"></div><span style="font-size:7px;color:#64748b;font-weight:700;">Planifié</span></div>
-        <div style="display:flex;align-items:center;gap:4px;"><div style="width:14px;height:2px;background:#10b981;"></div><span style="font-size:7px;color:#64748b;font-weight:700;">Prêt</span></div>
-      </div>
-    </div>
-    <div style="display:flex;align-items:flex-end;gap:4px;height:96px;">${scBarsHtml}</div>
-  </div>
-  <div style="padding:10px 56px;border-top:1px solid rgba(255,255,255,0.03);margin-top:12px;display:flex;justify-content:space-between;font-size:7px;font-weight:700;color:#0f172a;">
-    <span>PlanneX · Readiness Report · ${dateStr}</span><span style="color:#10b981;">📊 Rapport généré automatiquement par PlanneX</span><span>Confidentiel – Usage Interne</span>
-  </div>
-</div>
-<!-- PAGE 3: PDR TABLE -->
-<div class="page" style="background:#020617;height:auto;overflow:visible;">
-  <div style="padding:28px 56px 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid rgba(255,255,255,0.04);">
-    <div><div style="font-size:7px;font-weight:900;color:#0ea5e9;letter-spacing:5px;text-transform:uppercase;">🔩 Inventaire PDR</div>
-    <div style="font-size:22px;font-weight:900;color:#fff;margin-top:2px;">Pièces de Rechange — Statut de Disponibilité</div></div>
-    <div style="font-size:9px;font-weight:900;color:#0ea5e9;background:rgba(14,165,233,0.1);border:1px solid rgba(14,165,233,0.2);border-radius:99px;padding:6px 18px;">${kpiStats.pdrTotal} pièces · ${kpiStats.pdrReady} disponibles</div>
-  </div>
-  <div style="padding:16px 56px;">
-    <table style="width:100%;border-collapse:collapse;">
-      <thead><tr>
-        <th style="padding:10px 12px;font-size:7px;font-weight:900;color:#334155;text-transform:uppercase;letter-spacing:2px;text-align:left;border-bottom:1px solid rgba(255,255,255,0.06);">Désignation</th>
-        <th style="padding:10px 12px;font-size:7px;font-weight:900;color:#334155;text-transform:uppercase;letter-spacing:2px;text-align:left;border-bottom:1px solid rgba(255,255,255,0.06);">OT Référence</th>
-        <th style="padding:10px 12px;font-size:7px;font-weight:900;color:#334155;text-transform:uppercase;letter-spacing:2px;text-align:left;border-bottom:1px solid rgba(255,255,255,0.06);">Quantité</th>
-        <th style="padding:10px 12px;font-size:7px;font-weight:900;color:#334155;text-transform:uppercase;letter-spacing:2px;text-align:left;border-bottom:1px solid rgba(255,255,255,0.06);">Statut</th>
-      </tr></thead>
-      <tbody>${pdrRowsHtml}</tbody>
-    </table>
-    ${pdrItems.length > 30 ? `<div style="text-align:center;padding:12px;font-size:8px;color:#334155;font-weight:700;">... et ${pdrItems.length - 30} pièces supplémentaires</div>` : ''}
-  </div>
-  <div style="padding:10px 56px;border-top:1px solid rgba(255,255,255,0.03);display:flex;justify-content:space-between;font-size:7px;font-weight:700;color:#0f172a;">
-    <span>PlanneX · Readiness Control Center · ${dateStr} ${timeStr}</span>
-    <span style="color:#10b981;">📊 Rapport de Préparation — Confidentiel, Usage Interne</span>
-  </div>
-</div>
-<script>setTimeout(()=>{window.print();},900);</script></body></html>`);
-        iDoc.close();
-        setTimeout(() => {
-            try { iframe.contentWindow?.focus(); iframe.contentWindow?.print(); } catch (e) { console.error(e); }
-            setTimeout(() => iframe.remove(), 3000);
-        }, 900);
+    // Batch Validate All Missing Tasks in Active Module
+    const handleValidateAllMissing = () => {
+        if (!activeConfig || activeConfig.isPdr || !onTaskUpdate) return;
+        activeModuleTasks.forEach(t => {
+            if (!t.isReady) toggleTaskReadiness(t.id, 1);
+        });
     };
+
+    // Copy Executive WhatsApp / Email Brief in 1 Click
+    const handleCopyBrief = async () => {
+        const lines: string[] = [
+            `${decisionStatus.icon} BRIEF READINESS ARRÊT${projectName ? ` — ${projectName}` : ''}`,
+            `Statut : ${decisionStatus.label} (${kpiStats.globalPercent}% prêt · ${kpiStats.globalReady}/${kpiStats.globalRequired})`,
+            tMinusInfo ? `Démarrage : ${tMinusInfo.startLabel} (${tMinusInfo.badge})` : '',
+            kpiStats.urgentBlockers > 0 ? `🔥 Urgences démarrage (48h / Critiques) : ${kpiStats.urgentBlockers} bloquant(s)` : '',
+            '',
+            '📌 Détail des manquants par module :',
+            ...kpiStats.series
+                .filter(s => s.isApplicable && s.missing > 0)
+                .sort((a, b) => b.missing - a.missing)
+                .map(s => `• ${s.label} : ${s.missing} manquant(s) (${s.ready}/${s.required} · ${s.percent}%)`),
+        ].filter(Boolean);
+        try {
+            await navigator.clipboard.writeText(lines.join('\n'));
+            setBriefCopied(true);
+            setTimeout(() => setBriefCopied(false), 2500);
+        } catch {
+            // Fallback silent
+        }
+    };
+
+    const visibleModules = useMemo(() => {
+        const list = kpiStats.series.filter(s => showNotApplicable || s.isApplicable);
+        return list.sort((a, b) => {
+            if (a.isApplicable !== b.isApplicable) return a.isApplicable ? -1 : 1;
+            return b.missing - a.missing || b.required - a.required;
+        });
+    }, [kpiStats.series, showNotApplicable]);
+
+    const hiddenNaCount = kpiStats.series.filter(s => !s.isApplicable).length;
+
+    // Family breakdown for active module
+    const familyBreakdown = useMemo(() => {
+        if (!activeConfig || activeConfig.isPdr) return [];
+        const map: Record<string, { family: string; required: number; ready: number; missing: number }> = {};
+        filteredTasks.forEach(t => {
+            if (!isTaskRequiredForKPI(t, activeConfig)) return;
+            const fam = t.FAMILLE || 'Non classé';
+            if (!map[fam]) map[fam] = { family: fam, required: 0, ready: 0, missing: 0 };
+            map[fam].required++;
+            if (isTaskReadyForKPI(t, activeConfig)) map[fam].ready++;
+            else map[fam].missing++;
+        });
+        return Object.values(map).sort((a, b) => b.missing - a.missing || b.required - a.required);
+    }, [filteredTasks, activeConfig]);
 
     return (
-        <div className="p-8 flex flex-col gap-10 w-full min-h-screen bg-[#06080C] text-slate-200">
-            {/* HEADER HUB */}
-            <div className="flex flex-wrap justify-between items-center gap-6 border-b border-white/[0.05] pb-10 relative z-40">
-                <div className="absolute top-0 right-0 w-[600px] h-[600px] bg-emerald-500/[0.02] blur-[150px] rounded-full -translate-y-1/2 translate-x-1/2" />
-                <div className="relative">
-                    <div className="flex items-center gap-6">
-                        <div className="relative">
-                            <div className={`w-4 h-4 rounded-full animate-ping absolute inset-0 ${missionStatus === 'AT RISK' ? 'bg-red-500' : 'bg-emerald-500'} opacity-20`} />
-                            <div className={`w-4 h-4 rounded-full relative z-10 ${missionStatus === 'AT RISK' ? 'bg-red-500 shadow-[0_0_20px_rgba(239,68,68,0.6)]' : 'bg-emerald-500 shadow-[0_0_20px_rgba(16,185,129,0.6)]'}`} />
+        <div className="p-5 sm:p-7 flex flex-col gap-6 w-full min-h-screen bg-[#060911] text-slate-200">
+            {/* ── EXECUTIVE HEADER + GO/NO-GO CARD ───────────────────────────── */}
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-5 pb-5 border-b border-white/[0.07]">
+                <div className="flex items-start gap-4">
+                    <div
+                        className="w-1.5 h-14 rounded-full shrink-0 mt-0.5"
+                        style={{
+                            backgroundColor: decisionStatus.color,
+                            boxShadow: `0 0 18px ${decisionStatus.color}80`,
+                        }}
+                    />
+                    <div>
+                        <div className="flex flex-wrap items-center gap-2.5">
+                            <span className="text-[10px] font-black uppercase tracking-[0.28em] text-emerald-400">
+                                PlanneX · Préparation Avant-Arrêt
+                            </span>
+                            {tMinusInfo && (
+                                <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/10 text-cyan-300">
+                                    📅 {tMinusInfo.startLabel} ({tMinusInfo.badge})
+                                </span>
+                            )}
                         </div>
-                        <h1 className="text-5xl lg:text-6xl font-black text-white italic tracking-tighter uppercase leading-none drop-shadow-2xl">
-                            Readiness <span className="text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 to-cyan-400">Control Center</span>
+                        <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight uppercase mt-0.5">
+                            Centre de Préparation{' '}
+                            <span className="text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 to-cyan-400">
+                                (Readiness)
+                            </span>
                         </h1>
-                    </div>
-                    <div className="flex items-center gap-5 mt-5">
-                        <div className="flex items-center gap-2 px-3 py-1 bg-white/5 rounded-md border border-white/10">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                            <span className="text-[9px] font-black text-slate-400 tracking-[0.3em] uppercase">Tactical Intelligence HUD</span>
-                        </div>
-                        <div className="h-3 w-px bg-slate-800" />
-                        <span className="text-[10px] font-black text-emerald-400/80 tracking-[0.2em] uppercase italic">Strategic Preparation Alpha</span>
+                        <p className="text-xs text-slate-400 mt-1">
+                            Pilotage en temps réel des permis, pièces de rechange (PDR) et prérequis de démarrage.
+                        </p>
                     </div>
                 </div>
 
-                {/* Right side — global card + export button */}
-                <div className="flex flex-wrap items-center gap-4">
+                {/* Right: Copy Brief + Export + GO/NO-GO Decision Card */}
+                <div className="flex flex-wrap items-center gap-3">
+                    <button
+                        type="button"
+                        onClick={handleCopyBrief}
+                        className="px-3.5 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/15 text-xs font-black text-slate-100 transition-all flex items-center gap-2"
+                        title="Copier un résumé prêt à envoyer par Email ou WhatsApp"
+                    >
+                        <span>{briefCopied ? '✅ Brief copié !' : '📋 Copier Brief'}</span>
+                    </button>
+
                     <ReportExportMenu
                         accent="emerald"
                         onExportPDF={() => exportReadinessReportPDF(tasks, pdrItems, { projectName })}
@@ -489,715 +584,589 @@ export const ReadinessDashboard: React.FC<ReadinessDashboardProps> = ({ tasks, p
                         onExportGlobalPDF={onExportGlobalPDF}
                         onExportGlobalPPT={onExportGlobalPPT}
                     />
-                    {/* Global Progress Yield — compact header card */}
-                    <div className="group relative flex items-center gap-6 px-8 py-5 rounded-[2.5rem] border backdrop-blur-3xl shadow-2xl ring-1 ring-white/5 overflow-hidden bg-[#0D0F14]/80 border-white/10 transition-all duration-700 hover:border-emerald-500/30">
-                        <div className="absolute inset-0 bg-gradient-to-br from-emerald-500/[0.04] to-transparent pointer-events-none" />
-                        {/* Circular mini */}
-                        <div className="relative w-20 h-20 flex-shrink-0">
-                            <svg viewBox="0 0 36 36" className="w-20 h-20 -rotate-90" fill="none">
-                                <circle cx="18" cy="18" r="15" stroke="rgba(255,255,255,0.06)" strokeWidth="3" />
-                                <circle cx="18" cy="18" r="15"
-                                    stroke={kpiStats.globalPercent === 100 ? '#10b981' : kpiStats.globalPercent > 70 ? '#3b82f6' : kpiStats.globalPercent > 40 ? '#f59e0b' : '#ef4444'}
-                                    strokeWidth="3" strokeLinecap="round"
+
+                    {/* GO / NO-GO Decision Badge Card */}
+                    <div
+                        className={`flex items-center gap-4 px-5 py-3 rounded-2xl border ${decisionStatus.border} bg-[#0b1120] shadow-xl`}
+                    >
+                        <div className="relative w-14 h-14 shrink-0">
+                            <svg viewBox="0 0 36 36" className="w-14 h-14 -rotate-90" fill="none">
+                                <circle cx="18" cy="18" r="15" stroke="rgba(255,255,255,0.08)" strokeWidth="3.5" />
+                                <circle
+                                    cx="18"
+                                    cy="18"
+                                    r="15"
+                                    stroke={decisionStatus.color}
+                                    strokeWidth="3.5"
+                                    strokeLinecap="round"
                                     strokeDasharray={`${(kpiStats.globalPercent / 100) * 94.2} 94.2`}
-                                    style={{ filter: `drop-shadow(0 0 6px ${kpiStats.globalPercent === 100 ? '#10b981' : '#3b82f6'})`, transition: 'stroke-dasharray 1.5s ease' }}
+                                    style={{ transition: 'stroke-dasharray 0.8s ease' }}
                                 />
                             </svg>
                             <div className="absolute inset-0 flex items-center justify-center">
-                                <span className={`text-sm font-black ${kpiStats.globalPercent === 100 ? 'text-emerald-400' : 'text-white'}`}>{kpiStats.globalPercent}%</span>
+                                <span className="text-xs font-black text-white font-mono">{kpiStats.globalPercent}%</span>
                             </div>
                         </div>
-                        <div className="relative z-10">
-                            <p className="text-[8px] font-black text-slate-500 uppercase tracking-[0.4em] mb-1">Global Progress Yield</p>
-                            <p className={`text-3xl font-black italic tracking-tighter ${missionStatus === 'AT RISK' ? 'text-red-400 animate-pulse' : missionStatus === 'PREPARING' ? 'text-amber-400' : 'text-emerald-400'}`}>{missionStatus}</p>
-                            <p className="text-[9px] text-slate-600 font-bold mt-1">{kpiStats.globalReady} / {kpiStats.globalRequired} éléments prêts</p>
-                            {kpiStats.pdrTotal > 0 && (
-                                <p className="text-[8px] text-cyan-600 font-bold mt-0.5">🔩 PDR: {kpiStats.pdrReady} / {kpiStats.pdrTotal} disponibles</p>
+                        <div>
+                            <div className="flex items-center gap-1.5">
+                                <span className="text-xs">{decisionStatus.icon}</span>
+                                <span
+                                    className="text-lg font-black tracking-tight leading-none"
+                                    style={{ color: decisionStatus.color }}
+                                >
+                                    {decisionStatus.label}
+                                </span>
+                            </div>
+                            <p className="text-[11px] text-slate-300 font-bold mt-1">
+                                {kpiStats.globalReady} / {kpiStats.globalRequired} prêts ·{' '}
+                                <span className="text-red-300">{kpiStats.globalMissing} manquant(s)</span>
+                            </p>
+                            {kpiStats.urgentBlockers > 0 && (
+                                <p className="text-[10px] font-black text-amber-300 mt-0.5">
+                                    🔥 {kpiStats.urgentBlockers} bloquant(s) démarrage 48h
+                                </p>
                             )}
                         </div>
                     </div>
                 </div>
             </div>
 
-            {/* ═══ GLOBAL READINESS S-CURVE ═══════════════════════════ */}
-            <div className="bg-[#0D0F14] border border-white/10 rounded-[3.5rem] p-8 lg:p-10 relative group overflow-hidden mb-2 shadow-2xl">
-                <div className="absolute inset-0 bg-gradient-to-br from-emerald-500/[0.03] via-transparent to-transparent" />
-                <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-emerald-500/30 to-transparent rounded-t-[3.5rem]" />
+            {/* ── DISCIPLINE FILTER & SCORE BAR ("QUI DOIT AGIR ?") ──────────── */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 mr-1">
+                        👥 Filtrer par discipline :
+                    </span>
+                    <button
+                        type="button"
+                        onClick={() => setDisciplineFilter('ALL')}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-black border transition-all ${
+                            disciplineFilter === 'ALL'
+                                ? 'bg-white text-slate-950 border-white'
+                                : 'bg-white/[0.04] text-slate-300 border-white/10 hover:text-white'
+                        }`}
+                    >
+                        Toutes ({kpiStats.globalPercent}%)
+                    </button>
+                    {disciplineSummaries.map(d => (
+                        <button
+                            key={d.name}
+                            type="button"
+                            onClick={() => setDisciplineFilter(d.name)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-black border transition-all flex items-center gap-2 ${
+                                disciplineFilter === d.name
+                                    ? 'bg-white/15 text-white border-white/40'
+                                    : 'bg-white/[0.03] text-slate-300 border-white/10 hover:text-white'
+                            }`}
+                        >
+                            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: d.color }} />
+                            <span>{d.name}</span>
+                            <span
+                                className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                                    d.missing === 0
+                                        ? 'bg-emerald-500/20 text-emerald-300'
+                                        : 'bg-red-500/20 text-red-300'
+                                }`}
+                            >
+                                {d.required > 0 ? `${d.pct}%` : '—'}
+                            </span>
+                        </button>
+                    ))}
+                </div>
 
-                {/* Header */}
-                <div className="flex flex-wrap items-start justify-between gap-4 mb-8 relative z-10">
+                {hiddenNaCount > 0 && (
+                    <button
+                        type="button"
+                        onClick={() => setShowNotApplicable(v => !v)}
+                        className="px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 text-[11px] font-bold text-slate-300"
+                    >
+                        {showNotApplicable
+                            ? '🙈 Masquer les modules N/A'
+                            : `👁️ Afficher ${hiddenNaCount} module(s) non requis (N/A)`}
+                    </button>
+                )}
+            </div>
+
+            {/* ── GLOBAL S-CURVE (COMPACT, FRENCH, REAL PARAMETER COUNT) ─────── */}
+            <div className="rounded-3xl border border-white/[0.08] bg-[#0b1120] p-5 sm:p-6 shadow-xl">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                     <div>
-                        <div className="flex items-center gap-3 mb-1">
-                            <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shadow-[0_0_8px_#10b981]" />
-                            <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.4em]">Global Readiness S-Curve</h3>
-                        </div>
-                        <p className="text-[9px] text-slate-600 font-bold uppercase tracking-widest italic ml-5">
-                            All 10 Readiness Parameters · Cumulative Demand vs Availability
+                        <h3 className="text-xs font-black uppercase tracking-widest text-slate-200 flex items-center gap-2">
+                            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                            Courbe S Globale de Préparation
+                        </h3>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                            {kpiStats.activeModulesCount} module(s) actif(s) · Cumul Planifié vs Prêt
+                            {disciplineFilter !== 'ALL' ? ` — Filtre : ${disciplineFilter}` : ''}
                         </p>
                     </div>
-
-                    {/* Legend + Resolution */}
                     <div className="flex flex-wrap items-center gap-4">
-                        {/* Legend */}
-                        <div className="flex items-center gap-5">
-                            <div className="flex items-center gap-2">
-                                <div className="w-8 border-t-2 border-dashed border-red-500" />
-                                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Planned</span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <div className="w-8 border-t-2 border-emerald-400" />
-                                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Ready</span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <div className="w-3 h-3 rounded bg-red-500/20 border border-red-500/30" />
-                                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Gap</span>
-                            </div>
+                        <div className="flex items-center gap-4 text-[11px] font-bold text-slate-300">
+                            <span className="flex items-center gap-1.5">
+                                <span className="w-5 border-t-2 border-dashed border-red-400 inline-block" /> Planifié
+                            </span>
+                            <span className="flex items-center gap-1.5">
+                                <span className="w-5 border-t-2 border-emerald-400 inline-block" /> Prêt
+                            </span>
+                            <span className="flex items-center gap-1.5">
+                                <span className="w-3 h-3 rounded bg-red-500/25 border border-red-400/40 inline-block" /> Écart
+                            </span>
                         </div>
-                        {/* Resolution Selector */}
-                        <div className="flex items-center gap-1 bg-black/40 border border-white/5 rounded-xl p-1">
+                        <div className="flex items-center gap-1 bg-black/40 border border-white/10 rounded-xl p-0.5">
                             {[
-                                { label: '1H', val: 1 },
                                 { label: '6H', val: 6 },
                                 { label: '12H', val: 12 },
-                                { label: '1D', val: 24 },
-                                { label: '1W', val: 168 },
-                                { label: '1M', val: 720 },
-                                { label: '1Y', val: 8760 },
+                                { label: '1J', val: 24 },
+                                { label: '1S', val: 168 },
                             ].map(r => (
-                                <button key={r.val} onClick={() => setScurveResolution(r.val)}
-                                    className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all ${scurveResolution === r.val
-                                        ? 'bg-emerald-500 text-black shadow-[0_0_12px_#10b98160]'
-                                        : 'text-slate-600 hover:text-slate-300'
-                                        }`}>{r.label}</button>
+                                <button
+                                    key={r.val}
+                                    type="button"
+                                    onClick={() => setScurveResolution(r.val)}
+                                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition-all ${
+                                        scurveResolution === r.val
+                                            ? 'bg-emerald-500 text-slate-950'
+                                            : 'text-slate-400 hover:text-white'
+                                    }`}
+                                >
+                                    {r.label}
+                                </button>
                             ))}
                         </div>
                     </div>
                 </div>
 
-                {/* Chart */}
-                <div className="h-[380px] w-full relative z-10">
+                <div className="h-[240px] w-full">
                     <ResponsiveContainer width="100%" height="100%">
-                        <ComposedChart data={globalScurve} margin={{ top: 10, right: 20, bottom: 10, left: -10 }}>
+                        <ComposedChart data={globalScurve} margin={{ top: 8, right: 16, bottom: 4, left: -12 }}>
                             <defs>
-                                <linearGradient id="gapGrad" x1="0" y1="0" x2="0" y2="1">
-                                    <stop offset="0%" stopColor="#ef4444" stopOpacity={0.18} />
-                                    <stop offset="100%" stopColor="#ef4444" stopOpacity={0.01} />
+                                <linearGradient id="readinessGapGrad" x1="0" y1="0" x2="0" y2="1">
+                                    <stop offset="0%" stopColor="#ef4444" stopOpacity={0.22} />
+                                    <stop offset="100%" stopColor="#ef4444" stopOpacity={0.02} />
                                 </linearGradient>
-                                <linearGradient id="readyGrad" x1="0" y1="0" x2="0" y2="1">
-                                    <stop offset="0%" stopColor="#10b981" stopOpacity={0.12} />
-                                    <stop offset="100%" stopColor="#10b981" stopOpacity={0.01} />
+                                <linearGradient id="readinessOkGrad" x1="0" y1="0" x2="0" y2="1">
+                                    <stop offset="0%" stopColor="#10b981" stopOpacity={0.18} />
+                                    <stop offset="100%" stopColor="#10b981" stopOpacity={0.02} />
                                 </linearGradient>
                             </defs>
-                            <XAxis dataKey="dateLabel" axisLine={false} tickLine={false}
-                                tick={{ fill: '#475569', fontSize: 9, fontWeight: 900 }}
-                                interval={Math.max(0, Math.floor(globalScurve.length / 10) - 1)} />
-                            <YAxis yAxisId="left" axisLine={false} tickLine={false} tick={{ fill: '#475569', fontSize: 9 }} />
-                            <YAxis yAxisId="right" orientation="right" axisLine={false} tickLine={false}
-                                tick={{ fill: '#475569', fontSize: 9 }} tickFormatter={v => `${v}%`} domain={[0, 100]} />
+                            <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.10)" vertical={false} />
+                            <XAxis
+                                dataKey="dateLabel"
+                                axisLine={false}
+                                tickLine={false}
+                                tick={{ fill: '#94a3b8', fontSize: 10, fontWeight: 700 }}
+                                interval={Math.max(0, Math.floor(globalScurve.length / 10) - 1)}
+                            />
+                            <YAxis axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 10 }} allowDecimals={false} />
                             <RechartsTooltip
-                                contentStyle={{ backgroundColor: '#0a0e1a', borderRadius: '18px', border: '1px solid rgba(255,255,255,0.08)', boxShadow: '0 30px 60px rgba(0,0,0,0.6)', padding: '16px 20px', minWidth: 260 }}
-                                labelStyle={{ color: '#94a3b8', fontSize: 10, fontWeight: 900, textTransform: 'uppercase', letterSpacing: '0.15em', marginBottom: 10 }}
-                                formatter={(value: any, name: string, props: any) => {
-                                    const d = props.payload;
-                                    if (name === '__tooltip_main__') {
-                                        const lines: React.ReactNode[] = [
-                                            <div key="hdr" style={{ borderBottom: '1px solid rgba(255,255,255,0.06)', marginBottom: 8, paddingBottom: 6 }}>
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                                                    <span style={{ color: '#ef4444', fontWeight: 900, fontSize: 10 }}>▬▬ PLANNED: {d.planned}</span>
-                                                    <span style={{ color: '#10b981', fontWeight: 900, fontSize: 10 }}>●── READY: {d.ready}</span>
+                                content={({ active, payload, label }) => {
+                                    if (!active || !payload?.length) return null;
+                                    const d = payload[0].payload;
+                                    return (
+                                        <div className="bg-[#081022]/95 border border-white/15 rounded-xl p-3.5 shadow-2xl text-xs min-w-[210px]">
+                                            <p className="font-black text-white mb-2">{label}</p>
+                                            <div className="space-y-1 font-mono">
+                                                <div className="flex justify-between">
+                                                    <span className="text-red-300">Planifié :</span>
+                                                    <span className="font-black text-white">{d.planned}</span>
                                                 </div>
-                                                <div style={{ fontSize: 9, color: '#f59e0b', fontWeight: 900 }}>GAP: {d.gap} · READINESS: {d.readinessPct}%</div>
-                                            </div>,
-                                            ...[{ id: 'pdr', label: 'SPARE PARTS', color: '#0ea5e9' }, ...kpiConfigs].map((cfg) => {
-                                                const pl = d[`${cfg.id}_planned`] ?? 0;
-                                                const rd = d[`${cfg.id}_ready`] ?? 0;
-                                                if (pl === 0) return null;
-                                                const pct = Math.round((rd / pl) * 100);
-                                                return (
-                                                    <div key={cfg.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 3 }}>
-                                                        <span style={{ color: (cfg as any).color || '#0ea5e9', fontSize: 9, fontWeight: 700, textTransform: 'uppercase' }}>{(cfg as any).label || 'Spare Parts'}</span>
-                                                        <span style={{ fontSize: 9, fontWeight: 900, color: pct === 100 ? '#10b981' : pct > 50 ? '#f59e0b' : '#ef4444' }}>{rd}/{pl} ({pct}%)</span>
-                                                    </div>
-                                                );
-                                            })
-                                        ];
-                                        return [<div>{lines}</div>, ''];
-                                    }
-                                    return [value, name];
+                                                <div className="flex justify-between">
+                                                    <span className="text-emerald-300">Prêt :</span>
+                                                    <span className="font-black text-emerald-300">{d.ready}</span>
+                                                </div>
+                                                <div className="flex justify-between border-t border-white/10 pt-1">
+                                                    <span className="text-amber-300">Écart :</span>
+                                                    <span className="font-black text-amber-300">
+                                                        {d.gap} ({d.readinessPct}%)
+                                                    </span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    );
                                 }}
                             />
-                            {/* gap fill */}
-                            <Area yAxisId="left" type="monotone" dataKey="gap" name="Gap" fill="url(#gapGrad)" stroke="none" />
-                            {/* ready area */}
-                            <Area yAxisId="left" type="monotone" dataKey="ready" name="__tooltip_main__" fill="url(#readyGrad)" stroke="none" />
-                            {/* planned line — red dashed */}
-                            <Line yAxisId="left" type="monotone" dataKey="planned" name="Planned" stroke="#ef4444" strokeWidth={2.5} strokeDasharray="8 4" dot={false}
-                                activeDot={{ r: 5, fill: '#ef4444', stroke: '#0a0e1a', strokeWidth: 2 }} />
-                            {/* ready line — green solid */}
-                            <Line yAxisId="left" type="monotone" dataKey="ready" name="Ready" stroke="#10b981" strokeWidth={4} dot={false}
-                                activeDot={{ r: 6, fill: '#10b981', stroke: '#0a0e1a', strokeWidth: 2 }} />
+                            <Area type="monotone" dataKey="gap" name="Écart" fill="url(#readinessGapGrad)" stroke="none" />
+                            <Area type="monotone" dataKey="ready" name="Prêt" fill="url(#readinessOkGrad)" stroke="none" />
+                            <Line
+                                type="monotone"
+                                dataKey="planned"
+                                name="Planifié"
+                                stroke="#ef4444"
+                                strokeWidth={2.5}
+                                strokeDasharray="6 4"
+                                dot={false}
+                            />
+                            <Line type="monotone" dataKey="ready" name="Prêt" stroke="#10b981" strokeWidth={3.5} dot={false} />
                         </ComposedChart>
                     </ResponsiveContainer>
                 </div>
-
-                {/* Per-parameter mini KPI strip */}
-                <div className="mt-6 grid grid-cols-5 lg:grid-cols-10 gap-2 relative z-10">
-                    {[{ id: 'pdr', label: 'PDR', color: '#0ea5e9' }, ...kpiConfigs].map(cfg => {
-                        const last = globalScurve[globalScurve.length - 1];
-                        const pl = last?.[`${cfg.id}_planned`] ?? 0;
-                        const rd = last?.[`${cfg.id}_ready`] ?? 0;
-                        const pct = pl > 0 ? Math.round((rd / pl) * 100) : -1;
-                        return (
-                            <div key={cfg.id} className="bg-black/30 border border-white/[0.04] rounded-xl p-2 flex flex-col gap-1">
-                                <span className="text-[7px] font-black uppercase tracking-widest truncate" style={{ color: (cfg as any).color || '#0ea5e9' }}>{(cfg as any).label || 'PDR'}</span>
-                                <span className="text-[13px] font-black text-white leading-none">{pct === -1 ? 'N/A' : `${pct}%`}</span>
-                                <div className="h-0.5 bg-slate-800 rounded-full overflow-hidden">
-                                    <div className="h-full rounded-full transition-all duration-1000"
-                                        style={{ width: `${Math.max(0, pct)}%`, backgroundColor: pct === 100 ? '#10b981' : pct > 50 ? '#f59e0b' : '#ef4444' }} />
-                                </div>
-                                <span className="text-[6px] text-slate-700 font-bold">{rd}/{pl}</span>
-                            </div>
-                        );
-                    })}
-                </div>
             </div>
 
-            {/* ═══ KPI TACTICAL GRID ═══════════════════════════════ */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-                {kpiStats.series.map((kpi) => {
-                    const isActive = selectedKPI === kpi.id && drillDownMode;
-                    const c = kpi.color;
-                    const statusColor = kpi.percent === 100 ? '#10b981' : kpi.percent === -1 ? '#1e293b' : kpi.percent > 60 ? '#3b82f6' : kpi.percent > 30 ? '#f59e0b' : '#ef4444';
-                    const circumference = 2 * Math.PI * 28; // r=28
-                    const dash = kpi.percent > 0 ? (kpi.percent / 100) * circumference : 0;
+            {/* ── UNIFIED INTERACTIVE MODULE GRID (INCLUDES PDR, NO DUPLICATES!) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3.5">
+                {visibleModules.map(kpi => {
+                    const isActive = selectedKPI === kpi.id;
+                    const statusColor =
+                        kpi.percent === -1
+                            ? '#475569'
+                            : kpi.percent === 100
+                              ? '#10b981'
+                              : kpi.percent >= 70
+                                ? '#3b82f6'
+                                : kpi.percent >= 35
+                                  ? '#f59e0b'
+                                  : '#ef4444';
                     return (
                         <button
                             key={kpi.id}
-                            onClick={() => { setSelectedKPI(kpi.id); setDrillDownMode(true); }}
-                            className="group relative rounded-2xl border text-left overflow-hidden flex flex-col transition-all duration-500 active:scale-95 hover:-translate-y-1"
+                            type="button"
+                            onClick={() => setSelectedKPI(kpi.id)}
                             style={{
-                                background: isActive ? `linear-gradient(135deg, ${c}12, #0a0e1a)` : 'rgba(13,15,20,0.9)',
-                                borderColor: isActive ? `${c}50` : 'rgba(255,255,255,0.05)',
-                                boxShadow: isActive ? `0 0 40px ${c}25, inset 0 1px 0 ${c}20` : '0 2px 20px rgba(0,0,0,0.4)',
+                                borderColor: isActive ? kpi.color : 'rgba(255,255,255,0.08)',
+                                boxShadow: isActive ? `0 0 28px ${kpi.color}30` : undefined,
                             }}
+                            className={`text-left rounded-2xl border p-4 transition-all flex flex-col justify-between gap-3 ${
+                                isActive
+                                    ? 'bg-[#10192f] -translate-y-0.5'
+                                    : 'bg-[#0b1120] hover:bg-[#0e1629] hover:border-white/20'
+                            } ${!kpi.isApplicable ? 'opacity-50' : ''}`}
                         >
-                            {/* Top shimmer line */}
-                            <div className="h-px w-full" style={{ background: `linear-gradient(90deg, transparent, ${c}${isActive ? '80' : '30'}, transparent)` }} />
-
-                            {/* Ambient glow */}
-                            <div className="absolute -right-6 -top-6 w-24 h-24 rounded-full blur-2xl transition-all duration-700"
-                                style={{ backgroundColor: `${c}${isActive ? '20' : '0a'}` }} />
-
-                            <div className="p-4 flex flex-col gap-3 relative z-10 flex-1">
-                                {/* Header: icon + ring */}
-                                <div className="flex items-center justify-between">
-                                    {/* SVG Progress Ring */}
-                                    <div className="relative w-14 h-14 flex-shrink-0">
-                                        <svg viewBox="0 0 64 64" className="w-14 h-14 -rotate-90">
-                                            <circle cx="32" cy="32" r="28" fill="none" stroke="rgba(255,255,255,0.04)" strokeWidth="4" />
-                                            {kpi.percent !== -1 && (
-                                                <circle cx="32" cy="32" r="28" fill="none"
-                                                    stroke={statusColor}
-                                                    strokeWidth="4"
-                                                    strokeLinecap="round"
-                                                    strokeDasharray={`${dash} ${circumference}`}
-                                                    style={{ filter: `drop-shadow(0 0 4px ${statusColor})`, transition: 'stroke-dasharray 2s ease' }}
-                                                />
-                                            )}
+                            <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                    <div
+                                        className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border"
+                                        style={{
+                                            backgroundColor: `${kpi.color}18`,
+                                            borderColor: `${kpi.color}40`,
+                                        }}
+                                    >
+                                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke={kpi.color} strokeWidth="2.4">
+                                            <path strokeLinecap="round" strokeLinejoin="round" d={kpi.icon} />
                                         </svg>
-                                        <div className="absolute inset-0 flex items-center justify-center">
-                                            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke={isActive ? c : '#475569'} strokeWidth="2.5"
-                                                style={{ transition: 'stroke 0.3s', filter: isActive ? `drop-shadow(0 0 4px ${c})` : 'none' }}>
-                                                <path strokeLinecap="round" strokeLinejoin="round" d={kpi.icon} />
-                                            </svg>
-                                        </div>
                                     </div>
-
-                                    {/* Status badge */}
-                                    <div className="flex flex-col items-end gap-1">
-                                        {kpi.percent === 100 ? (
-                                            <div className="w-5 h-5 rounded-full bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center">
-                                                <svg className="w-3 h-3 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3">
-                                                    <path d="M5 13l4 4L19 7" />
-                                                </svg>
-                                            </div>
-                                        ) : kpi.percent !== -1 && (
-                                            <div className="px-1.5 py-0.5 rounded text-[7px] font-black tracking-wider border"
-                                                style={{ color: statusColor, borderColor: `${statusColor}40`, backgroundColor: `${statusColor}10` }}>
-                                                {kpi.missing}↓
-                                            </div>
-                                        )}
-                                        <div className="w-1.5 h-1.5 rounded-full animate-pulse" style={{ backgroundColor: statusColor }} />
-                                    </div>
-                                </div>
-
-                                {/* Label */}
-                                <div>
-                                    <p className="text-[8px] font-black tracking-[0.25em] uppercase mb-0.5 transition-colors duration-300"
-                                        style={{ color: isActive ? c : '#475569' }}>{kpi.label}</p>
-                                    <div className="h-px transition-all duration-700 group-hover:opacity-100 opacity-50"
-                                        style={{ width: isActive ? '100%' : '24px', backgroundColor: `${c}60` }} />
-                                </div>
-
-                                {/* Big percent number */}
-                                <div className="flex items-baseline gap-0.5">
-                                    <span className="text-[2.5rem] font-black italic tracking-tighter leading-none transition-all duration-500"
-                                        style={{ color: kpi.percent === -1 ? '#1e293b' : statusColor, textShadow: kpi.percent !== -1 ? `0 0 30px ${statusColor}50` : 'none' }}>
-                                        {kpi.percent === -1 ? 'N/A' : kpi.percent}
+                                    <span className="text-xs font-black text-white leading-tight line-clamp-2">
+                                        {kpi.label}
                                     </span>
-                                    {kpi.percent !== -1 && <span className="text-base font-black italic" style={{ color: `${statusColor}70` }}>%</span>}
                                 </div>
+                                {kpi.missing > 0 && (
+                                    <span className="text-[10px] font-mono font-black px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-500/30 shrink-0">
+                                        -{kpi.missing}
+                                    </span>
+                                )}
+                                {kpi.isApplicable && kpi.missing === 0 && (
+                                    <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 shrink-0">
+                                        ✓
+                                    </span>
+                                )}
+                            </div>
 
-                                {/* Footer stats */}
-                                <div className="mt-auto pt-2 border-t border-white/[0.04]">
-                                    <div className="flex justify-between items-center mb-1.5">
-                                        <span className="text-[8px] font-bold text-slate-600 uppercase tracking-widest">{kpi.ready}/{kpi.required}</span>
-                                        {kpi.missing > 0 && (
-                                            <span className="text-[7px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded"
-                                                style={{ color: statusColor, backgroundColor: `${statusColor}12` }}>
-                                                {kpi.missing} missing
-                                            </span>
-                                        )}
-                                    </div>
-                                    {/* Segmented progress bar */}
-                                    <div className="h-1 bg-black/50 rounded-full overflow-hidden">
-                                        <div className="h-full rounded-full transition-all duration-[2s] ease-out"
-                                            style={{ width: `${kpi.percent === -1 ? 0 : kpi.percent}%`, backgroundColor: statusColor, boxShadow: `0 0 8px ${statusColor}80` }} />
-                                    </div>
+                            <div className="flex items-baseline justify-between">
+                                <span className="text-3xl font-black font-mono leading-none" style={{ color: statusColor }}>
+                                    {kpi.percent === -1 ? 'N/A' : `${kpi.percent}%`}
+                                </span>
+                                <span className="text-[11px] font-mono text-slate-400">
+                                    {kpi.ready} / {kpi.required} prêts
+                                </span>
+                            </div>
+
+                            <div className="space-y-1.5">
+                                <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                                    <div
+                                        className="h-full rounded-full transition-all duration-700"
+                                        style={{
+                                            width: `${kpi.percent === -1 ? 0 : kpi.percent}%`,
+                                            backgroundColor: statusColor,
+                                        }}
+                                    />
                                 </div>
+                                {kpi.urgentMissing > 0 && (
+                                    <p className="text-[10px] font-bold text-amber-300">
+                                        🔥 {kpi.urgentMissing} urgence(s) 48h
+                                    </p>
+                                )}
                             </div>
                         </button>
                     );
                 })}
             </div>
 
-            {/* ═══ INTELLIGENCE DRILL-DOWN ═══════════════════════════ */}
-            {drillDownMode && (() => {
-                const activeKPI = kpiConfigs.find(c => c.id === selectedKPI) || kpiConfigs[0];
-                const accentColor = activeKPI?.color || '#3b82f6';
-                const kpiPl = `${selectedKPI}_planned`;
-                const kpiRd = `${selectedKPI}_ready`;
-                // computed per-KPI scurve points
-                const chartData = globalScurve.map(pt => ({
-                    ...pt,
-                    kpi_planned: pt[kpiPl] ?? 0,
-                    kpi_ready: pt[kpiRd] ?? 0,
-                    kpi_gap: Math.max(0, (pt[kpiPl] ?? 0) - (pt[kpiRd] ?? 0)),
-                }));
-                const activeStat = kpiStats.series.find(s => s.id === selectedKPI);
-                return (
-                    <div className="animate-in fade-in slide-in-from-top-4 duration-500">
-                        <div className="rounded-3xl border overflow-hidden shadow-2xl"
-                            style={{ background: `linear-gradient(135deg, #0a0e1a, #0d0f14)`, borderColor: `${accentColor}25`, boxShadow: `0 0 80px ${accentColor}15` }}>
-
-                            {/* ── Panel Header ── */}
-                            <div className="relative px-8 py-6 border-b"
-                                style={{ borderColor: `${accentColor}15`, background: `linear-gradient(135deg, ${accentColor}10, transparent)` }}>
-                                <div className="absolute top-0 left-0 right-0 h-px" style={{ background: `linear-gradient(90deg, transparent, ${accentColor}60, transparent)` }} />
-                                <div className="flex items-center justify-between gap-4">
-                                    <div className="flex items-center gap-5">
-                                        <div className="w-12 h-12 rounded-2xl flex items-center justify-center border"
-                                            style={{ backgroundColor: `${accentColor}20`, borderColor: `${accentColor}40` }}>
-                                            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke={accentColor} strokeWidth="2.5">
-                                                <path strokeLinecap="round" strokeLinejoin="round" d={activeKPI?.icon} />
-                                            </svg>
-                                        </div>
-                                        <div>
-                                            <p className="text-[8px] font-black tracking-[0.4em] uppercase mb-0.5" style={{ color: accentColor }}>Intelligence Module</p>
-                                            <h3 className="text-2xl font-black text-white italic tracking-tighter uppercase">{activeKPI?.label}</h3>
-                                        </div>
-                                        <div className="flex items-center gap-4 ml-4 pl-4 border-l border-white/5">
-                                            {[{ label: 'PLANNED', val: activeStat?.required ?? 0, color: '#ef4444' },
-                                            { label: 'READY', val: activeStat?.ready ?? 0, color: '#10b981' },
-                                            { label: 'GAP', val: activeStat?.missing ?? 0, color: '#f59e0b' },
-                                            ].map(stat => (
-                                                <div key={stat.label} className="text-center">
-                                                    <p className="text-[7px] font-black tracking-widest uppercase" style={{ color: stat.color }}>{stat.label}</p>
-                                                    <p className="text-xl font-black text-white">{stat.val}</p>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </div>
-                                    <button onClick={() => setDrillDownMode(false)}
-                                        className="flex items-center gap-2 px-4 py-2 rounded-xl border border-white/10 text-slate-500 hover:text-white hover:border-white/30 hover:bg-white/5 transition-all text-[9px] font-black uppercase tracking-widest">
-                                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3"><path d="M6 18L18 6M6 6l12 12" /></svg>
-                                        Close
-                                    </button>
+            {/* ── ACTION PANEL FOR SELECTED MODULE (ALWAYS USEFUL, NEVER 0/0!) ── */}
+            {activeConfig && activeStat && (
+                <div
+                    className="rounded-3xl border bg-[#0b1120] overflow-hidden shadow-2xl"
+                    style={{ borderColor: `${activeConfig.color}40` }}
+                >
+                    {/* Panel Header */}
+                    <div
+                        className="px-6 py-4 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4"
+                        style={{ background: `linear-gradient(90deg, ${activeConfig.color}18, transparent)` }}
+                    >
+                        <div className="flex items-center gap-3.5">
+                            <div
+                                className="w-10 h-10 rounded-xl flex items-center justify-center border"
+                                style={{
+                                    backgroundColor: `${activeConfig.color}20`,
+                                    borderColor: `${activeConfig.color}50`,
+                                }}
+                            >
+                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke={activeConfig.color} strokeWidth="2.4">
+                                    <path strokeLinecap="round" strokeLinejoin="round" d={activeConfig.icon} />
+                                </svg>
+                            </div>
+                            <div>
+                                <p className="text-[10px] font-black uppercase tracking-widest" style={{ color: activeConfig.color }}>
+                                    Plan d&apos;Action du Module
+                                </p>
+                                <h3 className="text-lg font-black text-white">{activeConfig.label}</h3>
+                            </div>
+                            <div className="flex items-center gap-4 ml-2 pl-4 border-l border-white/10 text-xs font-mono">
+                                <div>
+                                    <span className="text-slate-400">Requis : </span>
+                                    <strong className="text-white">{activeStat.required}</strong>
+                                </div>
+                                <div>
+                                    <span className="text-slate-400">Prêts : </span>
+                                    <strong className="text-emerald-300">{activeStat.ready}</strong>
+                                </div>
+                                <div>
+                                    <span className="text-slate-400">Manquants : </span>
+                                    <strong className="text-red-300">{activeStat.missing}</strong>
                                 </div>
                             </div>
+                        </div>
 
-                            {/* ── S-Curve Chart with Resolution ── */}
-                            <div className="p-8">
-                                <div className="rounded-2xl border border-white/5 bg-black/30 p-6 mb-6">
-                                    <div className="flex items-center justify-between mb-5">
-                                        <div>
-                                            <p className="text-[8px] font-black uppercase tracking-[0.4em] mb-1" style={{ color: accentColor }}>Readiness Window · {activeKPI?.label}</p>
-                                            <p className="text-[9px] text-slate-600 font-bold">Planned vs Achieved — cumulative over time</p>
-                                        </div>
-                                        <div className="flex items-center gap-3">
-                                            {/* Legend */}
-                                            <div className="flex items-center gap-3">
-                                                <div className="flex items-center gap-1.5">
-                                                    <div className="w-5 border-t-2 border-dashed border-red-500" />
-                                                    <span className="text-[8px] font-black text-slate-600 uppercase">Planned</span>
-                                                </div>
-                                                <div className="flex items-center gap-1.5">
-                                                    <div className="w-5 border-t-2" style={{ borderColor: accentColor }} />
-                                                    <span className="text-[8px] font-black text-slate-600 uppercase">Ready</span>
-                                                </div>
-                                            </div>
-                                            {/* Resolution */}
-                                            <div className="flex items-center gap-0.5 bg-black/40 border border-white/5 rounded-lg p-0.5">
-                                                {[
-                                                    { l: '1H', v: 1 },
-                                                    { l: '6H', v: 6 },
-                                                    { l: '12H', v: 12 },
-                                                    { l: '1D', v: 24 },
-                                                    { l: '1W', v: 168 },
-                                                    { l: '1M', v: 720 },
-                                                    { l: '1Y', v: 8760 },
-                                                ].map(r => (
-                                                    <button key={r.v} onClick={() => setScurveResolution(r.v)}
-                                                        className="px-2.5 py-1 rounded text-[8px] font-black uppercase tracking-widest transition-all"
-                                                        style={scurveResolution === r.v
-                                                            ? { backgroundColor: accentColor, color: '#000', boxShadow: `0 0 10px ${accentColor}60` }
-                                                            : { color: '#475569' }}>{r.l}</button>
-                                                ))}
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div className="h-[220px]">
-                                        <ResponsiveContainer width="100%" height="100%">
-                                            <ComposedChart data={chartData} margin={{ top: 5, right: 5, left: -20, bottom: 0 }}>
-                                                <defs>
-                                                    <linearGradient id={`drillGrad_${selectedKPI}`} x1="0" y1="0" x2="0" y2="1">
-                                                        <stop offset="0%" stopColor={accentColor} stopOpacity={0.15} />
-                                                        <stop offset="100%" stopColor={accentColor} stopOpacity={0.01} />
-                                                    </linearGradient>
-                                                    <linearGradient id="drillGapGrad" x1="0" y1="0" x2="0" y2="1">
-                                                        <stop offset="0%" stopColor="#ef4444" stopOpacity={0.12} />
-                                                        <stop offset="100%" stopColor="#ef4444" stopOpacity={0} />
-                                                    </linearGradient>
-                                                </defs>
-                                                <XAxis dataKey="dateLabel" axisLine={false} tickLine={false}
-                                                    tick={{ fill: '#334155', fontSize: 8, fontWeight: 900 }}
-                                                    interval={Math.max(0, Math.floor(chartData.length / 8) - 1)} />
-                                                <YAxis axisLine={false} tickLine={false} tick={{ fill: '#334155', fontSize: 8 }} />
-                                                <RechartsTooltip
-                                                    contentStyle={{ backgroundColor: '#080c14', borderRadius: '12px', border: `1px solid ${accentColor}30`, padding: '10px 14px' }}
-                                                    labelStyle={{ color: '#64748b', fontSize: 9, fontWeight: 900, textTransform: 'uppercase', marginBottom: 6 }}
-                                                    formatter={(val: any, name: string) => {
-                                                        const colors: Record<string, string> = { 'Planned': '#ef4444', 'Ready': accentColor, 'Gap': '#f59e0b' };
-                                                        return [<span style={{ color: colors[name] || '#fff', fontWeight: 900 }}>{val}</span>, name];
-                                                    }}
-                                                />
-                                                <Area type="monotone" dataKey="kpi_gap" name="Gap" fill="url(#drillGapGrad)" stroke="none" />
-                                                <Area type="monotone" dataKey="kpi_ready" name="Ready" fill={`url(#drillGrad_${selectedKPI})`} stroke="none" />
-                                                <Line type="monotone" dataKey="kpi_planned" name="Planned" stroke="#ef4444" strokeWidth={2} strokeDasharray="6 3" dot={false}
-                                                    activeDot={{ r: 4, fill: '#ef4444', stroke: '#080c14', strokeWidth: 2 }} />
-                                                <Line type="monotone" dataKey="kpi_ready" name="Ready" stroke={accentColor} strokeWidth={3} dot={false}
-                                                    activeDot={{ r: 5, fill: accentColor, stroke: '#080c14', strokeWidth: 2 }}
-                                                    style={{ filter: `drop-shadow(0 0 6px ${accentColor}80)` }} />
-                                            </ComposedChart>
-                                        </ResponsiveContainer>
-                                    </div>
-                                </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setShowModuleScurve(v => !v)}
+                                className={`px-3 py-1.5 rounded-xl text-xs font-black border transition-all ${
+                                    showModuleScurve
+                                        ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                                        : 'bg-white/[0.05] border-white/10 text-slate-300 hover:text-white'
+                                }`}
+                            >
+                                📈 {showModuleScurve ? 'Masquer Courbe S' : 'Voir Courbe S'}
+                            </button>
 
-                                {/* ── Analysis Grid ── */}
-                                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                                    {/* Family Priority Intelligence Board */}
-                                    {(() => {
-                                        const filtered = familyBreakdown
-                                            .filter(f => f.family.toLowerCase().includes(fbSearch.toLowerCase()))
-                                            .sort((a, b) => {
-                                                const pctA = a.required > 0 ? (a.ready / a.required) : 1;
-                                                const pctB = b.required > 0 ? (b.ready / b.required) : 1;
-                                                if (fbSort === 'worst') return pctA - pctB;
-                                                if (fbSort === 'best') return pctB - pctA;
-                                                if (fbSort === 'missing') return b.missing - a.missing;
-                                                return a.family.localeCompare(b.family);
-                                            });
-                                        const totalFamilies = familyBreakdown.length;
-                                        const fullReady = familyBreakdown.filter(f => f.missing === 0 && f.required > 0).length;
-                                        const atRisk = familyBreakdown.filter(f => f.missing > 0).length;
-                                        const avgPct = familyBreakdown.length > 0
-                                            ? Math.round(familyBreakdown.reduce((s, f) => s + (f.required > 0 ? f.ready / f.required : 1), 0) / familyBreakdown.length * 100) : 0;
+                            {!activeConfig.isPdr && onTaskUpdate && activeStat.missing > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={handleValidateAllMissing}
+                                    className="px-3.5 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-200 hover:text-white text-xs font-black transition-all"
+                                >
+                                    ✅ Tout valider ({activeStat.missing})
+                                </button>
+                            )}
+                        </div>
+                    </div>
+
+                    {/* Optional Compact Module S-Curve (Collapsed by default so actions are immediately visible!) */}
+                    {showModuleScurve && (
+                        <div className="px-6 pt-5 pb-2 border-b border-white/[0.06] bg-black/20">
+                            <div className="h-[190px] w-full">
+                                <ResponsiveContainer width="100%" height="100%">
+                                    <ComposedChart
+                                        data={globalScurve.map(pt => ({
+                                            ...pt,
+                                            mod_planned: pt[`${activeConfig.id}_planned`] ?? 0,
+                                            mod_ready: pt[`${activeConfig.id}_ready`] ?? 0,
+                                        }))}
+                                        margin={{ top: 6, right: 12, left: -14, bottom: 0 }}
+                                    >
+                                        <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.10)" vertical={false} />
+                                        <XAxis dataKey="dateLabel" axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 10 }} />
+                                        <YAxis axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 10 }} allowDecimals={false} />
+                                        <RechartsTooltip />
+                                        <Line type="monotone" dataKey="mod_planned" name="Planifié" stroke="#ef4444" strokeWidth={2} strokeDasharray="5 3" dot={false} />
+                                        <Line type="monotone" dataKey="mod_ready" name="Prêt" stroke={activeConfig.color} strokeWidth={3} dot={false} />
+                                    </ComposedChart>
+                                </ResponsiveContainer>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Filter Toolbar */}
+                    <div className="px-6 py-3.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-3 bg-[#080e1d]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            {[
+                                { id: 'MISSING' as const, label: `🔴 Manquants (${activeStat.missing})` },
+                                ...(!activeConfig.isPdr
+                                    ? [{ id: 'URGENT' as const, label: `🔥 Urgences 48h (${activeStat.urgentMissing})` }]
+                                    : []),
+                                { id: 'READY' as const, label: `✅ Prêts (${activeStat.ready})` },
+                                { id: 'ALL' as const, label: `Tous (${activeStat.required})` },
+                            ].map(f => (
+                                <button
+                                    key={f.id}
+                                    type="button"
+                                    onClick={() => setActionFilter(f.id)}
+                                    className={`px-3 py-1.5 rounded-xl text-[11px] font-black transition-all ${
+                                        actionFilter === f.id
+                                            ? 'bg-cyan-500 text-slate-950'
+                                            : 'bg-white/[0.04] text-slate-300 hover:text-white'
+                                    }`}
+                                >
+                                    {f.label}
+                                </button>
+                            ))}
+                        </div>
+                        <input
+                            type="search"
+                            value={actionSearch}
+                            onChange={e => setActionSearch(e.target.value)}
+                            placeholder={
+                                activeConfig.isPdr
+                                    ? 'Rechercher une pièce ou un OT...'
+                                    : 'Rechercher une tâche, OT, discipline ou famille...'
+                            }
+                            className="w-full sm:w-72 bg-[#050914] border border-white/10 rounded-xl px-3.5 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                        />
+                    </div>
+
+                    {/* Body: Action List + Optional Family Summary */}
+                    <div className={`p-5 grid grid-cols-1 ${familyBreakdown.length > 0 ? 'xl:grid-cols-12' : ''} gap-5`}>
+                        {/* Main Actionable List */}
+                        <div className={`${familyBreakdown.length > 0 ? 'xl:col-span-8' : ''} space-y-2 max-h-[420px] overflow-y-auto custom-scrollbar pr-1`}>
+                            {activeConfig.isPdr ? (
+                                activeModulePdrItems.length === 0 ? (
+                                    <div className="py-10 text-center text-xs text-slate-400">
+                                        Aucune pièce de rechange dans ce filtre.
+                                    </div>
+                                ) : (
+                                    activeModulePdrItems.map((p, idx) => {
+                                        const isReady = p.readiness === 1;
                                         return (
-                                            <div className="rounded-2xl border border-white/[0.04] bg-black/20 p-5 flex flex-col gap-3">
-                                                {/* Header */}
-                                                <div>
-                                                    <p className="text-[8px] font-black uppercase tracking-[0.35em] mb-0.5" style={{ color: accentColor }}>Family Priority Board</p>
-                                                    <p className="text-[8px] text-slate-700 font-bold">Ranked readiness · scales to any dataset size</p>
+                                            <div
+                                                key={`${p.id ?? idx}`}
+                                                className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white/[0.025] border border-white/[0.06]"
+                                            >
+                                                <div className="min-w-0">
+                                                    <p className="text-xs font-black text-white truncate">{p.sparePart || 'Pièce sans nom'}</p>
+                                                    <p className="text-[11px] text-slate-400 font-mono mt-0.5">
+                                                        OT : {p.otRef || '—'} · Qté : {p.qty || '—'} {p.unite || ''}
+                                                    </p>
                                                 </div>
-
-                                                {/* Summary strip */}
-                                                <div className="grid grid-cols-4 gap-1.5">
-                                                    {[
-                                                        { label: 'Families', val: totalFamilies, color: '#94a3b8' },
-                                                        { label: 'Avg Ready', val: `${avgPct}%`, color: accentColor },
-                                                        { label: 'Complete', val: fullReady, color: '#10b981' },
-                                                        { label: 'At Risk', val: atRisk, color: '#ef4444' },
-                                                    ].map(s => (
-                                                        <div key={s.label} className="rounded-lg p-2 text-center border border-white/[0.03] bg-black/20">
-                                                            <p className="text-[7px] font-black uppercase tracking-widest text-slate-700 mb-0.5">{s.label}</p>
-                                                            <p className="text-sm font-black" style={{ color: s.color }}>{s.val}</p>
-                                                        </div>
-                                                    ))}
-                                                </div>
-
-                                                {/* Controls */}
-                                                <div className="flex items-center gap-2">
-                                                    {/* Search */}
-                                                    <div className="relative flex-1">
-                                                        <svg className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-slate-700" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                                                            <path d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                                                        </svg>
-                                                        <input
-                                                            value={fbSearch}
-                                                            onChange={e => setFbSearch(e.target.value)}
-                                                            placeholder="Search family..."
-                                                            className="w-full bg-black/30 border border-white/[0.05] rounded-lg pl-6 pr-3 py-1.5 text-[9px] font-bold text-slate-300 placeholder-slate-700 outline-none focus:border-white/10"
-                                                        />
-                                                    </div>
-                                                    {/* Sort pills */}
-                                                    <div className="flex gap-0.5 bg-black/30 border border-white/[0.04] rounded-lg p-0.5">
-                                                        {([['worst', '↓ Risk'], ['missing', '↓ Gap'], ['best', '↑ Best'], ['name', 'A–Z']] as const).map(([k, lbl]) => (
-                                                            <button key={k} onClick={() => setFbSort(k)}
-                                                                className="px-2 py-1 rounded text-[7px] font-black uppercase tracking-widest transition-all"
-                                                                style={fbSort === k
-                                                                    ? { backgroundColor: accentColor, color: '#000' }
-                                                                    : { color: '#475569' }}>{lbl}</button>
-                                                        ))}
-                                                    </div>
-                                                </div>
-
-                                                {/* Ranked rows */}
-                                                <div className="overflow-y-auto max-h-[210px] tactical-scrollbar flex flex-col gap-1">
-                                                    {filtered.length === 0 && (
-                                                        <p className="text-center text-[9px] text-slate-700 py-6 font-bold">No results</p>
+                                                <span
+                                                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black shrink-0 ${
+                                                        isReady
+                                                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                                            : 'bg-red-500/20 text-red-300 border border-red-500/30'
+                                                    }`}
+                                                >
+                                                    {isReady ? '✓ Disponible' : '✗ Manquante'}
+                                                </span>
+                                            </div>
+                                        );
+                                    })
+                                )
+                            ) : activeModuleTasks.length === 0 ? (
+                                <div className="py-10 text-center text-xs text-slate-400">
+                                    {actionFilter === 'MISSING'
+                                        ? '✅ Tous les éléments de ce module sont validés !'
+                                        : 'Aucune tâche correspondante dans ce filtre.'}
+                                </div>
+                            ) : (
+                                activeModuleTasks.map(t => (
+                                    <div
+                                        key={t.id}
+                                        className={`flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border transition-all ${
+                                            t.isReady
+                                                ? 'bg-emerald-500/[0.04] border-emerald-500/20'
+                                                : t.urgent
+                                                  ? 'bg-amber-500/[0.06] border-amber-500/30'
+                                                  : 'bg-white/[0.025] border-white/[0.07]'
+                                        }`}
+                                    >
+                                        <div className="flex items-start gap-3 min-w-0">
+                                            <span
+                                                className={`w-2.5 h-2.5 rounded-full mt-1.5 shrink-0 ${
+                                                    t.isReady ? 'bg-emerald-400' : 'bg-red-500 animate-pulse'
+                                                }`}
+                                            />
+                                            <div className="min-w-0">
+                                                <div className="flex items-center gap-2 flex-wrap">
+                                                    <p className="text-xs font-black text-white leading-snug">
+                                                        {t['GLOBAL TASKS'] || `Tâche #${t.id}`}
+                                                    </p>
+                                                    {!t.isReady && t.urgent && (
+                                                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-400/40">
+                                                            🔥 Urgence 48h
+                                                        </span>
                                                     )}
-                                                    {filtered.map((f, i) => {
-                                                        const pct = f.required > 0 ? Math.round((f.ready / f.required) * 100) : 100;
-                                                        const statusColor = pct === 100 ? '#10b981' : pct > 60 ? '#3b82f6' : pct > 30 ? '#f59e0b' : '#ef4444';
-                                                        const circ = 2 * Math.PI * 10;
-                                                        const dash = (pct / 100) * circ;
-                                                        return (
-                                                            <div key={f.family}
-                                                                className="flex items-center gap-3 px-3 py-2 rounded-xl border border-white/[0.03] bg-black/10 hover:bg-white/[0.03] hover:border-white/[0.07] transition-all group">
-                                                                {/* Rank */}
-                                                                <span className="text-[9px] font-black text-slate-700 w-5 text-right flex-shrink-0">#{i + 1}</span>
-                                                                {/* Mini donut */}
-                                                                <div className="relative w-7 h-7 flex-shrink-0">
-                                                                    <svg viewBox="0 0 24 24" className="w-7 h-7 -rotate-90">
-                                                                        <circle cx="12" cy="12" r="10" fill="none" stroke="rgba(255,255,255,0.05)" strokeWidth="3" />
-                                                                        <circle cx="12" cy="12" r="10" fill="none" stroke={statusColor} strokeWidth="3"
-                                                                            strokeLinecap="round" strokeDasharray={`${dash} ${circ}`}
-                                                                            style={{ filter: `drop-shadow(0 0 3px ${statusColor})` }} />
-                                                                    </svg>
-                                                                    <span className="absolute inset-0 flex items-center justify-center text-[6px] font-black" style={{ color: statusColor }}>{pct}</span>
-                                                                </div>
-                                                                {/* Name + bar */}
-                                                                <div className="flex-1 min-w-0">
-                                                                    <p className="text-[9px] font-black text-slate-300 truncate uppercase tracking-tight group-hover:text-white transition-colors">{f.family}</p>
-                                                                    <div className="mt-1 h-0.5 bg-black/40 rounded-full overflow-hidden">
-                                                                        <div className="h-full rounded-full transition-all duration-1000"
-                                                                            style={{ width: `${pct}%`, backgroundColor: statusColor }} />
-                                                                    </div>
-                                                                </div>
-                                                                {/* Stats */}
-                                                                <div className="flex items-center gap-2 flex-shrink-0">
-                                                                    <span className="text-[8px] font-bold text-slate-600">{f.ready}/{f.required}</span>
-                                                                    {f.missing > 0 && (
-                                                                        <span className="px-1.5 py-0.5 rounded text-[7px] font-black"
-                                                                            style={{ backgroundColor: `${statusColor}15`, color: statusColor }}>
-                                                                            -{f.missing}
-                                                                        </span>
-                                                                    )}
-                                                                    {f.criticalCount > 0 && (
-                                                                        <span className="w-4 h-4 rounded bg-red-500/20 border border-red-500/30 flex items-center justify-center text-[6px] font-black text-red-400">!</span>
-                                                                    )}
-                                                                </div>
-                                                            </div>
-                                                        );
-                                                    })}
+                                                </div>
+                                                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 mt-1 font-mono">
+                                                    <span className="text-cyan-300 font-sans font-bold">{t.DISCIPLINE}</span>
+                                                    <span>·</span>
+                                                    <span>📅 {fmtShortDT(t['START DATE'])}</span>
+                                                    {t.FAMILLE && (
+                                                        <>
+                                                            <span>·</span>
+                                                            <span className="font-sans text-slate-300">{t.FAMILLE}</span>
+                                                        </>
+                                                    )}
+                                                    {t.OT && (
+                                                        <>
+                                                            <span>·</span>
+                                                            <span>OT {t.OT}</span>
+                                                        </>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {onTaskUpdate && (
+                                            <button
+                                                type="button"
+                                                onClick={() => toggleTaskReadiness(t.id)}
+                                                className={`px-3.5 py-1.5 rounded-xl text-[11px] font-black border shrink-0 transition-all ${
+                                                    t.isReady
+                                                        ? 'bg-white/[0.06] hover:bg-red-500/20 border-white/15 hover:border-red-400/40 text-slate-200 hover:text-red-200'
+                                                        : 'bg-emerald-500/20 hover:bg-emerald-500 text-emerald-200 hover:text-slate-950 border-emerald-400/50'
+                                                }`}
+                                            >
+                                                {t.isReady ? '↺ Annuler' : '✓ Valider'}
+                                            </button>
+                                        )}
+                                    </div>
+                                ))
+                            )}
+                        </div>
+
+                        {/* Compact Family Breakdown Sidebar */}
+                        {familyBreakdown.length > 0 && (
+                            <div className="xl:col-span-4 rounded-2xl border border-white/[0.07] bg-[#080e1d] p-4 space-y-3 h-fit">
+                                <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-300">
+                                    Répartition par Famille ({familyBreakdown.length})
+                                </h4>
+                                <div className="space-y-2.5 max-h-[340px] overflow-y-auto custom-scrollbar pr-1">
+                                    {familyBreakdown.map(f => {
+                                        const pct = f.required > 0 ? Math.round((f.ready / f.required) * 100) : 100;
+                                        return (
+                                            <div key={f.family} className="space-y-1">
+                                                <div className="flex items-center justify-between text-xs">
+                                                    <span className="font-bold text-slate-200 truncate">{f.family}</span>
+                                                    <span className="font-mono text-[11px] text-slate-400 shrink-0 ml-2">
+                                                        {f.ready}/{f.required} ({pct}%)
+                                                    </span>
+                                                </div>
+                                                <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                                                    <div
+                                                        className="h-full rounded-full transition-all"
+                                                        style={{
+                                                            width: `${pct}%`,
+                                                            backgroundColor: pct === 100 ? '#10b981' : activeConfig.color,
+                                                        }}
+                                                    />
                                                 </div>
                                             </div>
                                         );
-                                    })()}
-
-                                    {/* Node Intelligence Log */}
-                                    <div className="rounded-2xl border border-white/[0.04] bg-black/20 overflow-hidden flex flex-col">
-                                        <div className="px-5 py-4 border-b border-white/[0.04] flex items-center justify-between">
-                                            <div>
-                                                <p className="text-[8px] font-black uppercase tracking-[0.35em] mb-0.5" style={{ color: accentColor }}>Node Intelligence Log</p>
-                                                <p className="text-[8px] text-slate-700 font-bold">{drillDownTasks.filter(t => !t.isReady).length} nodes require action</p>
-                                            </div>
-                                            <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg border" style={{ borderColor: `${accentColor}30`, backgroundColor: `${accentColor}10` }}>
-                                                <div className="w-1.5 h-1.5 rounded-full animate-pulse" style={{ backgroundColor: accentColor }} />
-                                                <span className="text-[7px] font-black uppercase tracking-widest" style={{ color: accentColor }}>Live</span>
-                                            </div>
-                                        </div>
-                                        <div className="flex-1 overflow-y-auto max-h-[280px] tactical-scrollbar">
-                                            {drillDownTasks.length === 0 ? (
-                                                <div className="flex flex-col items-center justify-center py-12 gap-3 text-center">
-                                                    <div className="w-10 h-10 rounded-xl bg-white/5 flex items-center justify-center">
-                                                        <svg className="w-5 h-5 text-slate-700" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                                                    </div>
-                                                    <p className="text-[9px] text-slate-700 font-bold uppercase tracking-widest">No tasks require this</p>
-                                                </div>
-                                            ) : (
-                                                drillDownTasks.map((t, i) => (
-                                                    <div key={i}
-                                                        className={`flex items-center gap-3 px-5 py-3 border-b border-white/[0.03] transition-colors hover:bg-white/[0.02] ${t.isCritical ? 'bg-red-500/[0.02]' : ''}`}>
-                                                        {/* Status indicator */}
-                                                        <div className={`w-2 h-2 rounded-full flex-shrink-0 ${t.isReady ? 'bg-emerald-500 shadow-[0_0_6px_#10b981]' : 'bg-red-500 shadow-[0_0_6px_#ef4444] animate-pulse'}`} />
-                                                        {/* Content */}
-                                                        <div className="flex-1 min-w-0">
-                                                            <p className="text-[9px] font-black text-slate-300 truncate uppercase tracking-tight">{t['GLOBAL TASKS'] || 'N/A'}</p>
-                                                            <div className="flex items-center gap-2 mt-0.5">
-                                                                <span className="text-[7px] font-bold text-slate-700">#{t.id}</span>
-                                                                {t.FAMILLE && <span className="text-[7px] font-black uppercase tracking-wide px-1.5 py-0.5 rounded" style={{ backgroundColor: `${accentColor}15`, color: `${accentColor}90` }}>{String(t.FAMILLE).slice(0, 12)}</span>}
-                                                                {t.isCritical && <span className="text-[7px] font-black text-red-400 uppercase">CRIT</span>}
-                                                            </div>
-                                                        </div>
-                                                        {/* Action button */}
-                                                        <button onClick={() => toggleReadiness(t.id)}
-                                                            className="flex-shrink-0 px-3 py-1.5 rounded-lg border text-[8px] font-black uppercase tracking-wider transition-all active:scale-95"
-                                                            style={t.isReady
-                                                                ? { borderColor: '#ef444440', color: '#ef4444', backgroundColor: '#ef444410' }
-                                                                : { borderColor: `${accentColor}40`, color: accentColor, backgroundColor: `${accentColor}10` }}>
-                                                            {t.isReady ? 'Undo' : 'Confirm'}
-                                                        </button>
-                                                    </div>
-                                                ))
-                                            )}
-                                        </div>
-                                    </div>
+                                    })}
                                 </div>
                             </div>
-                        </div>
-                    </div>
-                );
-            })()}
-
-            {/* PREPARATION POPUP MODAL */}
-            {popupTaskDetails && (
-                <div className="fixed top-0 left-0 right-0 bottom-0 z-50 flex items-center justify-center p-4 sm:p-6 animate-in fade-in duration-200">
-                    <div className="absolute inset-0 bg-black/80 backdrop-blur-sm" onClick={() => setPopupTaskDetails(null)}></div>
-                    <div className="relative w-full max-w-2xl bg-[#0b1121] border border-white/10 rounded-[2.5rem] shadow-[0_0_50px_rgba(0,0,0,0.5)] overflow-hidden scale-100 animate-in zoom-in-95 duration-200 z-[60]">
-                        {/* Header */}
-                        <div className="relative p-8 pb-6 border-b border-white/5 bg-gradient-to-r from-blue-500/10 to-transparent">
-                            <div className="flex justify-between items-start">
-                                <div>
-                                    <div className="flex items-center gap-3 mb-2">
-                                        <div className="p-2 bg-blue-500/20 text-blue-400 rounded-lg">
-                                            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5"><path strokeLinecap="round" strokeLinejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
-                                        </div>
-                                        <h4 className="text-[10px] font-black text-blue-500 uppercase tracking-[0.3em] italic">Intelligence Log</h4>
-                                    </div>
-                                    <h2 className="text-2xl font-black text-white uppercase tracking-tighter">Preparations Required</h2>
-                                </div>
-                                <button
-                                    onClick={() => setPopupTaskDetails(null)}
-                                    className="p-2 text-slate-400 hover:text-white hover:bg-white/10 rounded-full transition-colors relative z-20"
-                                >
-                                    <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                                    </svg>
-                                </button>
-                            </div>
-                        </div>
-
-                        {/* Content */}
-                        <div className="p-8">
-                            <div className="grid grid-cols-2 gap-4 mb-8">
-                                <div className="bg-white/[0.02] border border-white/5 p-4 rounded-2xl">
-                                    <span className="block text-[9px] font-black text-slate-500 uppercase tracking-widest mb-1">Structural Unit</span>
-                                    <span className="text-sm font-bold text-white">{popupTaskDetails.FAMILLE || "N/A"}</span>
-                                </div>
-                                <div className="bg-white/[0.02] border border-white/5 p-4 rounded-2xl">
-                                    <span className="block text-[9px] font-black text-slate-500 uppercase tracking-widest mb-1">Task ID</span>
-                                    <span className="text-sm font-bold text-white">#{popupTaskDetails.id}</span>
-                                </div>
-                            </div>
-
-                            <div className="bg-blue-500/[0.02] border border-blue-500/10 p-6 rounded-3xl relative overflow-hidden">
-                                <div className="absolute top-0 right-0 w-32 h-32 bg-blue-500/5 blur-2xl rounded-full translate-x-1/2 -translate-y-1/2"></div>
-                                <h5 className="text-[10px] font-black text-blue-400 uppercase tracking-widest mb-4">Préparatifs / Context</h5>
-                                <div className="space-y-6 max-h-[400px] overflow-y-auto tactical-scrollbar pr-4 relative z-10 w-full">
-                                    {popupTaskDetails.Préparatifs && (
-                                        <p className="text-base font-bold text-slate-200 leading-relaxed whitespace-pre-wrap">
-                                            {popupTaskDetails.Préparatifs}
-                                        </p>
-                                    )}
-
-                                    {popupTaskDetails.pdrItems && popupTaskDetails.pdrItems.length > 0 && (
-                                        <div className="mt-6 border-t border-white/5 pt-6">
-                                            <h6 className="text-[10px] font-black text-amber-500 uppercase tracking-widest mb-4 flex items-center gap-2">
-                                                <div className="w-1.5 h-1.5 rounded-full bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.5)]"></div>
-                                                Pièces de Rechange (PDR)
-                                            </h6>
-                                            <div className="space-y-3">
-                                                {popupTaskDetails.pdrItems.map((pdr: any, idx: number) => (
-                                                    <div key={idx} className="flex items-center justify-between p-4 bg-white/5 rounded-2xl border border-white/5 hover:border-white/10 transition-colors group/pdr">
-                                                        <div className="flex flex-col">
-                                                            <span className="text-[11px] font-black text-slate-200 uppercase tracking-tight">{pdr.sparePart}</span>
-                                                            <span className="text-[9px] font-bold text-slate-500 uppercase tracking-widest">Qty: {pdr.qty} {pdr.unite}</span>
-                                                        </div>
-                                                        <div className={`px-2 py-0.5 rounded-md text-[8px] font-black tracking-widest uppercase border ${pdr.readiness === 1 ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' : 'bg-rose-500/10 text-rose-500 border-rose-500/20'}`}>
-                                                            {pdr.readiness === 1 ? 'PRÊT' : 'MANQUANT'}
-                                                        </div>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        </div>
-                                    )}
-
-                                    {!popupTaskDetails.Préparatifs && (!popupTaskDetails.pdrItems || popupTaskDetails.pdrItems.length === 0) && (
-                                        <p className="text-slate-500 italic text-sm">Aucun préparatif spécifique documenté.</p>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* Footer */}
-                        <div className="p-6 border-t border-white/5 bg-[#0D0F14] flex justify-end">
-                            <button
-                                onClick={() => setPopupTaskDetails(null)}
-                                className="px-8 py-3 bg-white/5 hover:bg-white/10 text-white text-xs font-black uppercase tracking-widest rounded-xl transition-colors border border-white/10"
-                            >
-                                Acknowledge Log
-                            </button>
-                        </div>
+                        )}
                     </div>
                 </div>
             )}
-
-            <style dangerouslySetInnerHTML={{
-                __html: `
-                    @keyframes scanline {
-                        0% { transform: translateY(-100%); opacity: 0; }
-                        50% { opacity: 0.5; }
-                        100% { transform: translateY(200%); opacity: 0; }
-                    }
-                    .animate-scanline {
-                        animation: scanline 4s linear infinite;
-                    }
-                    .tactical-scrollbar::-webkit-scrollbar {
-                        width: 4px;
-                    }
-                    .tactical-scrollbar::-webkit-scrollbar-track {
-                        background: rgba(255, 255, 255, 0.02);
-                    }
-                    .tactical-scrollbar::-webkit-scrollbar-thumb {
-                        background: rgba(59, 130, 246, 0.3);
-                        border-radius: 10px;
-                    }
-                    .tactical-scrollbar::-webkit-scrollbar-thumb:hover {
-                        background: rgba(59, 130, 246, 0.5);
-                    }
-                `
-            }} />
         </div>
     );
 };

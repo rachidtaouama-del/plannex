@@ -68,23 +68,28 @@ export function getRotationTeamCount(maxHoursPerShift: number): number {
 }
 
 /**
- * Generate a clean, collision-free next team name (Équipe A, Équipe B, Équipe C... or Équipe 1, 2...).
+ * Generate a clean, collision-free next team name ("{Discipline} EQ1", "{Discipline} EQ2"...).
  */
 export function getNextAvailableTeamName(
     existingTeams: string[],
-    alreadyAssignedInModal: string[] = []
+    alreadyAssignedInModal: string[] = [],
+    discipline?: string
 ): string {
     const taken = new Set(
         [...existingTeams, ...alreadyAssignedInModal].map(t => t.trim().toLowerCase())
     );
-    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-    for (let i = 0; i < letters.length; i++) {
-        const candidate = `Équipe ${letters[i]}`;
-        if (!taken.has(candidate.toLowerCase())) return candidate;
-    }
+    const cleanDisc = String(discipline || '').trim();
+    const prefix = cleanDisc ? `${cleanDisc} EQ` : 'EQ';
     let idx = 1;
-    while (taken.has(`équipe ${idx}`)) idx++;
-    return `Équipe ${idx}`;
+    while (
+        taken.has(`${prefix}${idx}`.toLowerCase()) ||
+        taken.has(`${prefix} ${idx}`.toLowerCase()) ||
+        taken.has(`eq${idx}`) ||
+        taken.has(`équipe ${idx}`)
+    ) {
+        idx++;
+    }
+    return `${prefix}${idx}`;
 }
 
 /**
@@ -111,7 +116,7 @@ export function buildContinuous24HBlocks(
         const start = new Date(cursor);
         const end = new Date(start.getTime() + blockDuration * 3_600_000);
         const slotIndex = (shiftIndex - 1) % numSlots;
-        const teamType = slotTeams[slotIndex] || `Équipe ${String.fromCharCode(65 + (slotIndex % 26))}`;
+        const teamType = slotTeams[slotIndex] || `EQ${slotIndex + 1}`;
 
         blocks.push({
             shiftIndex,

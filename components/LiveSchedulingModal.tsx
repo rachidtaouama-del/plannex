@@ -1,16 +1,12 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import type { SchedulingTaskData, CalculationResults, AppParameters, ShutdownParams, ScheduledTask } from '../types';
-import { ProfessionalGanttChart } from './ProfessionalGanttChart';
-import { AllTeamsStatusModal } from './AllTeamsStatusModal';
+import React, { useState, useEffect, useMemo } from 'react';
+import type { SchedulingTaskData, ShutdownParams } from '../types';
 import { TeamTasksModal } from './TeamTasksModal';
-import { TaskSelector } from './TaskSelector';
 import { SchedulingModal } from './SchedulingModal';
 
-// ---- Types ----
 interface LiveSchedulingModalProps {
     isOpen: boolean;
     onClose: () => void;
-    tasksToEditIds: number[]; // legacy – ignored, we show ALL tasks
+    tasksToEditIds: number[];
     allTasks: SchedulingTaskData[];
     onSave: (updatedTasks: SchedulingTaskData[]) => void;
     scheduledTasks: SchedulingTaskData[];
@@ -20,245 +16,289 @@ interface LiveSchedulingModalProps {
     lastTasksByTeam: Map<string, SchedulingTaskData>;
     disciplineColors: Map<string, string>;
     setDisciplineColors: React.Dispatch<React.SetStateAction<Map<string, string>>>;
-    timelineOptions: { unit: 'Heures' | 'Jours', interval: number };
-    setTimelineOptions: React.Dispatch<React.SetStateAction<{ unit: 'Heures' | 'Jours', interval: number }>>;
+    timelineOptions: { unit: 'Heures' | 'Jours'; interval: number };
+    setTimelineOptions: React.Dispatch<React.SetStateAction<{ unit: 'Heures' | 'Jours'; interval: number }>>;
     familyOrder: string[];
     setFamilyOrder: React.Dispatch<React.SetStateAction<string[]>>;
-    // Full scheduling assistant props (same as SchedulingPage)
     autoStartDate?: string | null;
     availableTags?: string[];
     onApplyScheduling?: (selectedIds: number[], constraints: any) => void;
 }
 
-// ---- Helpers ----
-const buildResultsFromTasks = (tasks: SchedulingTaskData[]): CalculationResults => {
-    const scheduled = tasks.filter(t => t.isScheduled && t['START DATE'] && t['END DATE']);
-    return {
-        scheduledTasks: scheduled.map(t => ({
-            id: t.id,
-            action: t['GLOBAL TASKS'],
-            equipment: t['Nom Equipement'],
-            family: t.FAMILLE,
-            team: `${t.DISCIPLINE || ''} ${t["TYPE D'EQUIPE"] || ''}`.trim(),
-            discipline: t.DISCIPLINE || '',
-            duration: t.DUREE,
-            manpower: t.EFFECTIF,
-            manHours: t['Heures-Homme'],
-            startTime: t['START DATE'] instanceof Date ? t['START DATE'] : new Date(t['START DATE']!),
-            endTime: t['END DATE'] instanceof Date ? t['END DATE'] : new Date(t['END DATE']!),
-            predecessor: t.predecessor || null,
-            predecessorActions: [],
-            isLate: false,
-            sequenceOrder: t.sequenceOrder,
-            hasDeconsignationSuccessor: false,
-            imperativeStart: false,
-            isHighRisk: (t['COMMENTAIRE HSE'] || '').toString() === '1',
-            isKeyEvent: !!t.isKeyEvent,
-            ot: (t.OT || '').toString(),
-            avis: (t.AVIS || '').toString(),
-            preparatifs: t.Préparatifs,
-            maintenanceType: t['Type de Maintenance'],
-            multiDisciplineId: t.multiDisciplineId,
-        })),
-        kpis: { totalTasks: 0, totalManHours: 0, shutdownDurationHours: 0, effectiveWorkHours: 0 },
-        peakResources: {},
-        scheduleEndDate: new Date(),
-        maxWorkDate: new Date(),
-    };
+type GroupMode = 'discipline' | 'equipment' | 'family' | 'chrono';
+
+const DISC_PALETTE = [
+    '#f59e0b',
+    '#10b981',
+    '#3b82f6',
+    '#8b5cf6',
+    '#ec4899',
+    '#06b6d4',
+    '#84cc16',
+    '#f97316',
+    '#14b8a6',
+    '#6366f1',
+];
+
+const naturalCompare = (a: string, b: string) =>
+    a.localeCompare(b, 'fr', { numeric: true, sensitivity: 'base' });
+
+const stripDisciplinePrefix = (raw: string, disc: string) => {
+    const t = String(raw || '').trim();
+    const d = String(disc || '').trim();
+    if (d && t.toLowerCase().startsWith(d.toLowerCase() + ' ')) {
+        return t.slice(d.length).trim() || t;
+    }
+    return t;
 };
 
-const Highlight: React.FC<{ text: string; highlight: string }> = ({ text, highlight }) => {
-    if (!highlight.trim()) return <>{text}</>;
-    const regex = new RegExp(`(${highlight.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-    const parts = text.split(regex);
-    return (
-        <span>
-            {parts.map((part, i) =>
-                regex.test(part) ? <span key={i} className="bg-yellow-500/50 text-white">{part}</span> : part
-            )}
-        </span>
-    );
+const getCleanTeamBadge = (t: SchedulingTaskData): string => {
+    const disc = String(t.DISCIPLINE || '').trim();
+    if (Array.isArray(t.shiftAssignments) && t.shiftAssignments.length > 0) {
+        const uniq = Array.from(
+            new Set(t.shiftAssignments.map(s => stripDisciplinePrefix(s.teamType || '', disc)).filter(Boolean))
+        );
+        if (uniq.length > 0) return uniq.join('/');
+    }
+    if (t["TYPE D'EQUIPE"]) return stripDisciplinePrefix(String(t["TYPE D'EQUIPE"]), disc);
+    return '';
 };
 
-// ---- Filter Dropdown ----
-const FilterDropdown: React.FC<{
-    label: string; options: string[]; value: string; onChange: (v: string) => void;
-}> = ({ label, options, value, onChange }) => (
-    <div className="flex flex-col gap-1 min-w-[140px]">
-        <span className="text-[8px] font-black text-slate-500 uppercase tracking-[0.2em]">{label}</span>
-        <select
-            value={value}
-            onChange={e => onChange(e.target.value)}
-            className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-slate-200 focus:ring-1 focus:ring-indigo-500 focus:outline-none transition-all hover:border-white/20"
-        >
-            {options.map(o => <option key={o} value={o}>{o}</option>)}
-        </select>
-    </div>
-);
+const fmtShortDT = (d: Date) =>
+    d.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
-// ---- Status Badge ----
-const StatusBadge: React.FC<{ isScheduled: boolean }> = ({ isScheduled }) => (
-    isScheduled
-        ? <span className="px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-widest bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">Planifiée</span>
-        : <span className="px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-widest bg-slate-700/60 text-slate-500 border border-slate-700">En attente</span>
-);
+function computeSweepPeak(shifts: { startMs: number; endMs: number; mp: number }[], clipS?: number, clipE?: number): number {
+    const evs: { t: number; type: 's' | 'e'; mp: number }[] = [];
+    shifts.forEach(s => {
+        const a = clipS !== undefined ? Math.max(s.startMs, clipS) : s.startMs;
+        const b = clipE !== undefined ? Math.min(s.endMs, clipE) : s.endMs;
+        if (a < b && s.mp > 0) {
+            evs.push({ t: a, type: 's', mp: s.mp });
+            evs.push({ t: b, type: 'e', mp: s.mp });
+        }
+    });
+    if (evs.length === 0) return 0;
+    evs.sort((x, y) => x.t - y.t || (x.type === 'e' ? -1 : 1));
+    let cur = 0;
+    let peak = 0;
+    for (let i = 0; i < evs.length; i++) {
+        cur += evs[i].type === 's' ? evs[i].mp : -evs[i].mp;
+        if (i + 1 < evs.length && evs[i + 1].t === evs[i].t) continue;
+        if (cur > peak) peak = cur;
+    }
+    return peak;
+}
 
-// ======= MAIN COMPONENT =======
 export const LiveSchedulingModal: React.FC<LiveSchedulingModalProps> = ({
-    isOpen, onClose, allTasks, onSave,
-    scheduledTasks, shutdownParams, dailyDurationLimit, shiftStartTime = '07:00', lastTasksByTeam,
-    disciplineColors, setDisciplineColors, timelineOptions, setTimelineOptions,
-    familyOrder, setFamilyOrder,
-    autoStartDate, availableTags = [],
+    isOpen,
+    onClose,
+    allTasks,
+    onSave,
+    shutdownParams,
+    dailyDurationLimit,
+    shiftStartTime = '07:00',
+    lastTasksByTeam,
+    disciplineColors,
+    autoStartDate,
+    availableTags = [],
 }) => {
-    // ---- Local task state (mirrors parent but editable live) ----
     const [localTasks, setLocalTasks] = useState<SchedulingTaskData[]>([]);
-
-    // ---- Selection ----
     const [selectedIds, setSelectedIds] = useState<number[]>([]);
-
-    // ---- Filters ----
     const [searchTerm, setSearchTerm] = useState('');
-    const [filterDiscipline, setFilterDiscipline] = useState('TOUTES LES DISCIPLINES');
-    const [filterEquipement, setFilterEquipement] = useState('TOUS LES ÉQUIPEMENTS');
-    const [filterFamille, setFilterFamille] = useState('TOUTES LES FAMILLES');
-    const [filterMaintenance, setFilterMaintenance] = useState('TOUS LES TYPES');
-    const [filterStatus, setFilterStatus] = useState<'all' | 'unscheduled' | 'scheduled'>('all');
+    const [filterDiscipline, setFilterDiscipline] = useState('ALL');
+    const [filterEquipement, setFilterEquipement] = useState('ALL');
+    const [filterFamille, setFilterFamille] = useState('ALL');
+    const [filterStatus, setFilterStatus] = useState<'all' | 'unscheduled' | 'scheduled'>('unscheduled');
+    const [isFilterOpen, setIsFilterOpen] = useState(false);
 
-    // ---- Gantt options ----
-    const [filterMode, setFilterMode] = useState<'all' | 'range'>('all');
-    const [rangeStart, setRangeStart] = useState('');
-    const [rangeEnd, setRangeEnd] = useState('');
-    const [isHoverEnabled, setIsHoverEnabled] = useState(false);
+    // Full-Overview Gantt Controls
+    const [groupMode, setGroupMode] = useState<GroupMode>('discipline');
+    const [ganttZoomPct, setGanttZoomPct] = useState<number>(100); // 100 = Fit full shutdown!
+    const [showDependencies, setShowDependencies] = useState<boolean>(true);
+    const [isGanttFullWidth, setIsGanttFullWidth] = useState<boolean>(false);
+    const [focusedTaskId, setFocusedTaskId] = useState<number | null>(null);
+    const [hoveredBarTask, setHoveredBarTask] = useState<{ task: SchedulingTaskData; x: number; y: number } | null>(null);
 
-    // ---- Scheduling assistant (reuse existing SchedulingModal) ----
     const [isAssistantOpen, setIsAssistantOpen] = useState(false);
-
-    // ---- Team tasks modal ----
     const [viewingTeamData, setViewingTeamData] = useState<{ name: string; tasks: SchedulingTaskData[] } | null>(null);
-
-    // ---- Notification ----
     const [notification, setNotification] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
 
-    // ---- Gantt Container Ref for Auto-Scrolling ----
-    const ganttContainerRef = useRef<HTMLDivElement>(null);
-
-    // ---- Panel Collapse State ----
-    const [isLeftPanelCollapsed, setIsLeftPanelCollapsed] = useState(false);
-
-    // Sync localTasks from parent
+    // Sync localTasks on modal open
     useEffect(() => {
-        if (isOpen) {
-            const mapped = JSON.parse(JSON.stringify(allTasks)).map((t: any, idx: number) => ({
-                ...t,
-                'START DATE': t['START DATE'] ? new Date(t['START DATE']) : null,
-                'END DATE': t['END DATE'] ? new Date(t['END DATE']) : null,
-                sequenceOrder: t.sequenceOrder ?? idx,
-            }));
-            setLocalTasks(mapped);
-            setSelectedIds([]);
-            setSearchTerm('');
-            setFilterDiscipline('TOUTES LES DISCIPLINES');
-            setFilterEquipement('TOUS LES ÉQUIPEMENTS');
-            setFilterFamille('TOUTES LES FAMILLES');
-            setFilterMaintenance('TOUS LES TYPES');
-            setFilterStatus('all');
+        if (!isOpen) return;
+        const cloned = allTasks.map(t => ({
+            ...t,
+            'START DATE': t['START DATE'] ? new Date(t['START DATE']) : null,
+            'END DATE': t['END DATE'] ? new Date(t['END DATE']) : null,
+        }));
+        setLocalTasks(cloned);
+        const hasUnsched = cloned.some(t => !(t.isScheduled && t['START DATE'] && t['END DATE']));
+        setFilterStatus(hasUnsched ? 'unscheduled' : 'all');
+        setSelectedIds([]);
+        setFocusedTaskId(null);
+    }, [isOpen, allTasks]);
 
-            const toDateTimeLocal = (dateStr: string) => {
-                const date = new Date(dateStr);
-                const tzoffset = date.getTimezoneOffset() * 60000;
-                return new Date(date.getTime() - tzoffset).toISOString().slice(0, 16);
-            };
-            setRangeStart(toDateTimeLocal(shutdownParams.shutdownStart));
-            setRangeEnd(toDateTimeLocal(shutdownParams.shutdownEnd));
-        }
-    }, [isOpen, allTasks, shutdownParams]);
+    const disciplines = useMemo(
+        () => Array.from(new Set(localTasks.map(t => t.DISCIPLINE || 'Autre'))).sort(naturalCompare),
+        [localTasks]
+    );
+    const equipments = useMemo(
+        () => Array.from(new Set(localTasks.map(t => t['Nom Equipement'] || 'Non spécifié'))).sort(naturalCompare),
+        [localTasks]
+    );
+    const families = useMemo(
+        () => Array.from(new Set(localTasks.map(t => t.FAMILLE || 'Sans Famille'))).sort(naturalCompare),
+        [localTasks]
+    );
 
-    // ---- Filter Options ----
-    const disciplines = useMemo(() => ['TOUTES LES DISCIPLINES', ...Array.from(new Set(allTasks.map(t => t.DISCIPLINE).filter(Boolean))).sort()], [allTasks]);
-    const equipements = useMemo(() => ['TOUS LES ÉQUIPEMENTS', ...Array.from(new Set(allTasks.map(t => t['Nom Equipement']).filter(Boolean))).sort()], [allTasks]);
-    const familles = useMemo(() => ['TOUTES LES FAMILLES', ...Array.from(new Set(allTasks.map(t => t.FAMILLE).filter(Boolean))).sort()], [allTasks]);
-    const maintenances = useMemo(() => ['TOUS LES TYPES', ...Array.from(new Set(allTasks.map(t => t['Type de Maintenance']).filter(Boolean))).sort()], [allTasks]);
+    const discColorMap = useMemo(() => {
+        const m: Record<string, string> = {};
+        disciplines.forEach((d, idx) => {
+            m[d] = disciplineColors.get(d) || DISC_PALETTE[idx % DISC_PALETTE.length];
+        });
+        return m;
+    }, [disciplines, disciplineColors]);
 
-    // ---- Filtered tasks ----
-    const filteredTasks = useMemo(() => {
+    const localScheduledTasks = useMemo(
+        () => localTasks.filter(t => t.isScheduled && t['START DATE'] && t['END DATE']),
+        [localTasks]
+    );
+    const unscheduledCount = localTasks.length - localScheduledTasks.length;
+
+    // Filtered tasks for Left Queue
+    const filteredQueueTasks = useMemo(() => {
+        const q = searchTerm.trim().toLowerCase();
         return localTasks.filter(t => {
-            if (filterDiscipline !== 'TOUTES LES DISCIPLINES' && t.DISCIPLINE !== filterDiscipline) return false;
-            if (filterEquipement !== 'TOUS LES ÉQUIPEMENTS' && t['Nom Equipement'] !== filterEquipement) return false;
-            if (filterFamille !== 'TOUTES LES FAMILLES' && t.FAMILLE !== filterFamille) return false;
-            if (filterMaintenance !== 'TOUS LES TYPES' && t['Type de Maintenance'] !== filterMaintenance) return false;
-            if (filterStatus === 'unscheduled' && t.isScheduled) return false;
-            if (filterStatus === 'scheduled' && !t.isScheduled) return false;
-            if (searchTerm.trim()) {
-                const q = searchTerm.toLowerCase();
-                const haystack = [t['GLOBAL TASKS'], t.DISCIPLINE, t['Nom Equipement'], t.FAMILLE].join(' ').toLowerCase();
-                if (!haystack.includes(q)) return false;
+            const isSched = Boolean(t.isScheduled && t['START DATE'] && t['END DATE']);
+            if (filterStatus === 'unscheduled' && isSched) return false;
+            if (filterStatus === 'scheduled' && !isSched) return false;
+            if (filterDiscipline !== 'ALL' && (t.DISCIPLINE || 'Autre') !== filterDiscipline) return false;
+            if (filterEquipement !== 'ALL' && (t['Nom Equipement'] || 'Non spécifié') !== filterEquipement) return false;
+            if (filterFamille !== 'ALL' && (t.FAMILLE || 'Sans Famille') !== filterFamille) return false;
+            if (
+                q &&
+                !String(t['GLOBAL TASKS'] || '').toLowerCase().includes(q) &&
+                !String(t.OT || '').toLowerCase().includes(q) &&
+                !String(t.DISCIPLINE || '').toLowerCase().includes(q) &&
+                !String(t['Nom Equipement'] || '').toLowerCase().includes(q)
+            ) {
+                return false;
             }
             return true;
         });
-    }, [localTasks, filterDiscipline, filterEquipement, filterFamille, filterMaintenance, filterStatus, searchTerm]);
+    }, [localTasks, filterStatus, filterDiscipline, filterEquipement, filterFamille, searchTerm]);
 
-    // ---- Selection helpers ----
-    const allFilteredSelected = filteredTasks.length > 0 && filteredTasks.every(t => selectedIds.includes(t.id));
-    const someFilteredSelected = filteredTasks.some(t => selectedIds.includes(t.id)) && !allFilteredSelected;
-
-    const toggleSelectAll = () => {
-        if (allFilteredSelected) {
-            setSelectedIds(prev => prev.filter(id => !filteredTasks.some(t => t.id === id)));
-        } else {
-            setSelectedIds(prev => [...new Set([...prev, ...filteredTasks.map(t => t.id)])]);
-        }
-    };
-
-    const toggleSelect = (id: number) => {
-        setSelectedIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
-    };
-
-    // ---- Gantt results ----
-    const ganttResults = useMemo(() => buildResultsFromTasks(localTasks), [localTasks]);
-
-    const currentFilter = useMemo(() => {
-        if (filterMode === 'range' && rangeStart && rangeEnd) {
-            return { start: new Date(rangeStart), end: new Date(rangeEnd) };
-        }
-        return null;
-    }, [filterMode, rangeStart, rangeEnd]);
-
-    const parameters = useMemo((): AppParameters => ({
-        shutdownStart: shutdownParams.shutdownStart, shutdownEnd: shutdownParams.shutdownEnd,
-        consignation: shutdownParams.consignation, deconsignation: shutdownParams.deconsignation,
-        combustion: typeof shutdownParams.combustion === 'number' ? { mode: 'parallel', value: shutdownParams.combustion } : shutdownParams.combustion, demarrage: 0,
-        shiftStartTime: shiftStartTime,
-        shiftDurationHours: dailyDurationLimit > 0 ? dailyDurationLimit : 12,
-    }), [shutdownParams, shiftStartTime, dailyDurationLimit]);
-
-
-    const handleTaskBlockSequenceChange = (taskIds: string[], direction: 'up' | 'down') => {
-        setLocalTasks(currentTasks => {
-            const allT = [...currentTasks];
-            const firstTaskInfo = allT.find(t => (t.multiDisciplineId || `single_${t.id}`) === taskIds[0]);
-            if (!firstTaskInfo || !firstTaskInfo.FAMILLE) return allT;
-            const familyName = firstTaskInfo.FAMILLE;
-            const familyTasks = allT.filter(t => t.FAMILLE === familyName).sort((a, b) => (a.sequenceOrder ?? Infinity) - (b.sequenceOrder ?? Infinity));
-            const indices = taskIds.map(id => familyTasks.findIndex(t => (t.multiDisciplineId || `single_${t.id}`) === id));
-            if (indices.some(i => i === -1)) return allT;
-            const minIndex = Math.min(...indices);
-            const maxIndex = Math.max(...indices);
-            if (maxIndex - minIndex + 1 !== taskIds.length) return allT;
-            const newFamilyOrder = [...familyTasks];
-            if (direction === 'up' && minIndex > 0) {
-                const block = newFamilyOrder.splice(minIndex, taskIds.length);
-                newFamilyOrder.splice(minIndex - 1, 0, ...block);
-            } else if (direction === 'down' && maxIndex < newFamilyOrder.length - 1) {
-                const block = newFamilyOrder.splice(minIndex, taskIds.length);
-                newFamilyOrder.splice(minIndex + 1, 0, ...block);
-            } else { return allT; }
-            const familyMap = new Map(newFamilyOrder.map((task, index) => [(task.multiDisciplineId || `single_${task.id}`), { ...task, sequenceOrder: index }]));
-            return allT.map(t => (t.FAMILLE === familyName ? familyMap.get(t.multiDisciplineId || `single_${t.id}`) || t : t));
+    // ── FULL-OVERVIEW TIMELINE & DAILY SIMULTANEOUS PEAK ENGINE ──────────────
+    const timeline = useMemo(() => {
+        const shifts: { startMs: number; endMs: number; mp: number }[] = [];
+        localScheduledTasks.forEach(t => {
+            if (Array.isArray(t.shiftAssignments) && t.shiftAssignments.length > 0) {
+                t.shiftAssignments.forEach(s => {
+                    const a = new Date(s.startTime).getTime();
+                    const b = new Date(s.endTime).getTime();
+                    if (!isNaN(a) && !isNaN(b) && b > a) shifts.push({ startMs: a, endMs: b, mp: s.manpower || t.EFFECTIF || 1 });
+                });
+            } else if (t['START DATE'] && t['END DATE']) {
+                const a = new Date(t['START DATE']).getTime();
+                const b = new Date(t['END DATE']).getTime();
+                if (!isNaN(a) && !isNaN(b) && b > a) shifts.push({ startMs: a, endMs: b, mp: t.EFFECTIF || 1 });
+            }
         });
-    };
 
-    // ---- Apply scheduling from assistant ----
+        const taskStarts = localScheduledTasks.map(t => new Date(t['START DATE']!).getTime()).filter(x => !isNaN(x));
+        const taskEnds = localScheduledTasks.map(t => new Date(t['END DATE']!).getTime()).filter(x => !isNaN(x));
+        const pStart = shutdownParams?.shutdownStart ? new Date(shutdownParams.shutdownStart).getTime() : NaN;
+        const pEnd = shutdownParams?.shutdownEnd ? new Date(shutdownParams.shutdownEnd).getTime() : NaN;
+
+        const rawMin = taskStarts.length > 0 ? Math.min(...taskStarts) : !isNaN(pStart) ? pStart : Date.now();
+        const rawMax = taskEnds.length > 0 ? Math.max(...taskEnds) : !isNaN(pEnd) ? pEnd : rawMin + 86_400_000 * 7;
+
+        const cursor = new Date(rawMin);
+        cursor.setHours(0, 0, 0, 0);
+        const days: { startMs: number; endMs: number; label: string; peak: number }[] = [];
+        let guard = 0;
+        while (cursor.getTime() < rawMax && guard < 60) {
+            const ds = cursor.getTime();
+            const de = ds + 86_400_000;
+            days.push({
+                startMs: ds,
+                endMs: de,
+                label: cursor.toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: '2-digit' }),
+                peak: computeSweepPeak(shifts, ds, de),
+            });
+            cursor.setDate(cursor.getDate() + 1);
+            guard++;
+        }
+        if (days.length === 0) {
+            const ds = cursor.getTime();
+            days.push({
+                startMs: ds,
+                endMs: ds + 86_400_000,
+                label: cursor.toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: '2-digit' }),
+                peak: 0,
+            });
+        }
+        const minMs = days[0].startMs;
+        const maxMs = days[days.length - 1].endMs;
+        const globalPeak = Math.max(0, ...days.map(d => d.peak));
+
+        return { minMs, maxMs, spanMs: Math.max(3_600_000, maxMs - minMs), days, globalPeak };
+    }, [localScheduledTasks, shutdownParams]);
+
+    // Grouped rows for the Gantt
+    const ganttGroups = useMemo(() => {
+        const sorted = [...localScheduledTasks].sort(
+            (a, b) => new Date(a['START DATE']!).getTime() - new Date(b['START DATE']!).getTime()
+        );
+        if (groupMode === 'chrono') {
+            return [{ key: 'Chronologie Globale', color: '#06b6d4', tasks: sorted }];
+        }
+        const map = new Map<string, SchedulingTaskData[]>();
+        sorted.forEach(t => {
+            const k =
+                groupMode === 'discipline'
+                    ? t.DISCIPLINE || 'Autre'
+                    : groupMode === 'equipment'
+                      ? t['Nom Equipement'] || 'Non spécifié'
+                      : t.FAMILLE || 'Sans Famille';
+            if (!map.has(k)) map.set(k, []);
+            map.get(k)!.push(t);
+        });
+        return Array.from(map.entries())
+            .sort((a, b) => naturalCompare(a[0], b[0]))
+            .map(([key, list], idx) => ({
+                key,
+                color: groupMode === 'discipline' ? discColorMap[key] || DISC_PALETTE[idx % DISC_PALETTE.length] : DISC_PALETTE[idx % DISC_PALETTE.length],
+                tasks: list,
+            }));
+    }, [localScheduledTasks, groupMode, discColorMap]);
+
+    // Row index map for crisp SVG dependency lines
+    const ROW_H = 44;
+    const GROUP_H = 32;
+    const taskRowGeometry = useMemo(() => {
+        const map = new Map<number, { yCenter: number; leftPct: number; rightPct: number; color: string }>();
+        let cursorY = 0;
+        ganttGroups.forEach(g => {
+            cursorY += GROUP_H;
+            g.tasks.forEach(t => {
+                const sMs = new Date(t['START DATE']!).getTime();
+                const eMs = new Date(t['END DATE']!).getTime();
+                const leftPct = Math.max(0, Math.min(100, ((sMs - timeline.minMs) / timeline.spanMs) * 100));
+                const rightPct = Math.max(leftPct + 0.5, Math.min(100, ((eMs - timeline.minMs) / timeline.spanMs) * 100));
+                map.set(t.id, {
+                    yCenter: cursorY + ROW_H / 2,
+                    leftPct,
+                    rightPct,
+                    color: discColorMap[t.DISCIPLINE || 'Autre'] || '#3b82f6',
+                });
+                cursorY += ROW_H;
+            });
+        });
+        return { map, totalHeight: Math.max(200, cursorY) };
+    }, [ganttGroups, timeline, discColorMap]);
+
+    // Apply scheduling from Assistant
     const handleApplyFromAssistant = (constraints: {
         teamAssignments: Record<string, string>;
         maxHours: number;
@@ -271,7 +311,7 @@ export const LiveSchedulingModal: React.FC<LiveSchedulingModalProps> = ({
         const selectedTasksToSchedule = localTasks.filter(t => selectedIds.includes(t.id));
         if (selectedTasksToSchedule.length === 0) return;
 
-        let tasksCopy: SchedulingTaskData[] = JSON.parse(JSON.stringify(localTasks)).map((t: any) => ({
+        const tasksCopy: SchedulingTaskData[] = JSON.parse(JSON.stringify(localTasks)).map((t: any) => ({
             ...t,
             'START DATE': t['START DATE'] ? new Date(t['START DATE']) : null,
             'END DATE': t['END DATE'] ? new Date(t['END DATE']) : null,
@@ -280,8 +320,8 @@ export const LiveSchedulingModal: React.FC<LiveSchedulingModalProps> = ({
         const operationStartTime = new Date(constraints.startDate);
         const tasksToScheduleIds = new Set(selectedIds);
         const sortedSelected = tasksCopy
-            .filter((t: SchedulingTaskData) => tasksToScheduleIds.has(t.id))
-            .sort((a: SchedulingTaskData, b: SchedulingTaskData) => (a.sequenceOrder ?? a.id) - (b.sequenceOrder ?? b.id));
+            .filter(t => tasksToScheduleIds.has(t.id))
+            .sort((a, b) => (a.sequenceOrder ?? a.id) - (b.sequenceOrder ?? b.id));
 
         const newTeamCounters: Record<string, number> = {};
         const teamAssignmentsByName: Record<string, { name: string; number: number }> = {};
@@ -289,12 +329,19 @@ export const LiveSchedulingModal: React.FC<LiveSchedulingModalProps> = ({
             const assignment = constraints.teamAssignments[discipline];
             if (assignment === 'Nouvelle Équipe') {
                 if (!newTeamCounters[discipline]) {
-                    const existingNumbers = new Set(tasksCopy.filter((t: SchedulingTaskData) => t.isScheduled && t.DISCIPLINE === discipline && t['EQUIPE NUMBER'] != null).map((t: SchedulingTaskData) => t['EQUIPE NUMBER']!));
+                    const existingNumbers = new Set(
+                        tasksCopy
+                            .filter(t => t.isScheduled && t.DISCIPLINE === discipline && t['EQUIPE NUMBER'] != null)
+                            .map(t => t['EQUIPE NUMBER']!)
+                    );
                     let num = 1;
                     while (existingNumbers.has(num)) num++;
                     newTeamCounters[discipline] = num;
                 }
-                teamAssignmentsByName[discipline] = { name: `Équipe ${newTeamCounters[discipline]}`, number: newTeamCounters[discipline] };
+                teamAssignmentsByName[discipline] = {
+                    name: `${discipline} EQ${newTeamCounters[discipline]}`,
+                    number: newTeamCounters[discipline],
+                };
             } else {
                 const num = parseInt(assignment.replace(/[^0-9]/g, ''), 10);
                 teamAssignmentsByName[discipline] = { name: assignment, number: num };
@@ -302,7 +349,7 @@ export const LiveSchedulingModal: React.FC<LiveSchedulingModalProps> = ({
         });
 
         let sequentialCursor = new Date(operationStartTime);
-        sortedSelected.forEach((task: SchedulingTaskData) => {
+        sortedSelected.forEach(task => {
             const discipline = task.DISCIPLINE;
             if (!teamAssignmentsByName[discipline]) return;
             const taskPreds = task.predecessor || [];
@@ -310,482 +357,663 @@ export const LiveSchedulingModal: React.FC<LiveSchedulingModalProps> = ({
             if (constraints.relation === 'FS') {
                 taskPreds.forEach(predId => {
                     if (tasksToScheduleIds.has(predId)) {
-                        const predTask = tasksCopy.find((t: SchedulingTaskData) => t.id === predId);
+                        const predTask = tasksCopy.find(t => t.id === predId);
                         if (predTask && predTask['END DATE'] && new Date(predTask['END DATE']).getTime() > maxInternalPredEndTime.getTime()) {
                             maxInternalPredEndTime = new Date(predTask['END DATE']);
                         }
                     }
                 });
             }
-            let taskStartTime: number;
-            if (constraints.relation === 'SS') {
-                taskStartTime = Math.max(operationStartTime.getTime(), maxInternalPredEndTime.getTime());
-            } else {
-                taskStartTime = Math.max(sequentialCursor.getTime(), maxInternalPredEndTime.getTime());
-            }
-            const currentTaskStartTime = new Date(taskStartTime);
-            const currentTaskEndTime = new Date(currentTaskStartTime.getTime() + task.DUREE * 3600000);
-            const taskIndex = tasksCopy.findIndex((t: SchedulingTaskData) => t.id === task.id);
-            if (taskIndex !== -1) {
+            const taskStartMs =
+                constraints.relation === 'SS'
+                    ? Math.max(operationStartTime.getTime(), maxInternalPredEndTime.getTime())
+                    : Math.max(sequentialCursor.getTime(), maxInternalPredEndTime.getTime());
+            const startObj = new Date(taskStartMs);
+            const endObj = new Date(taskStartMs + task.DUREE * 3_600_000);
+            const idx = tasksCopy.findIndex(t => t.id === task.id);
+            if (idx !== -1) {
                 const { name, number } = teamAssignmentsByName[discipline];
-                tasksCopy[taskIndex] = {
-                    ...tasksCopy[taskIndex],
+                tasksCopy[idx] = {
+                    ...tasksCopy[idx],
                     isScheduled: true,
-                    'START DATE': currentTaskStartTime,
-                    'END DATE': currentTaskEndTime,
+                    'START DATE': startObj,
+                    'END DATE': endObj,
                     'MAX HOUR': constraints.maxHours,
-                    predecessor: [...new Set([...(tasksCopy[taskIndex].predecessor || []), ...constraints.predecessorIds])],
+                    predecessor: [...new Set([...(tasksCopy[idx].predecessor || []), ...constraints.predecessorIds])],
                     "TYPE D'EQUIPE": name,
                     'EQUIPE NUMBER': number,
                     isKeyEvent: constraints.isCritical,
                 };
             }
-            if (constraints.relation === 'FS') sequentialCursor = currentTaskEndTime;
+            if (constraints.relation === 'FS') sequentialCursor = endObj;
         });
 
-        // Cascade to successors
-        const queue = [...selectedIds];
-        const visited = new Set<number>(queue);
-        while (queue.length > 0) {
-            const currentTaskId = queue.shift()!;
-            const successors = tasksCopy.filter((t: SchedulingTaskData) => t.predecessor?.includes(currentTaskId));
-            for (const successor of successors) {
-                if (visited.has(successor.id) || !successor.isScheduled) continue;
-                let newStart = new Date(0);
-                if (successor.predecessor && successor.predecessor.length > 0) {
-                    successor.predecessor.forEach((predId: number) => {
-                        const predTask = tasksCopy.find((t: SchedulingTaskData) => t.id === predId);
-                        if (predTask && predTask['END DATE'] && new Date(predTask['END DATE']).getTime() > newStart.getTime()) {
-                            newStart = new Date(predTask['END DATE']);
-                        }
-                    });
-                }
-                if (newStart.getTime() > 0) {
-                    const idx = tasksCopy.findIndex((t: SchedulingTaskData) => t.id === successor.id);
-                    tasksCopy[idx]['START DATE'] = newStart;
-                    tasksCopy[idx]['END DATE'] = new Date(newStart.getTime() + successor.DUREE * 3600000);
-                    queue.push(successor.id);
-                    visited.add(successor.id);
-                }
-            }
-        }
-
         setLocalTasks(tasksCopy);
+        setSelectedIds([]);
         setIsAssistantOpen(false);
-        setNotification({ msg: `${selectedIds.length} tâche(s) planifiée(s) avec succès.`, type: 'success' });
+        setNotification({ msg: `${selectedIds.length} tâche(s) ordonnancée(s) en direct.`, type: 'success' });
         setTimeout(() => setNotification(null), 3000);
     };
 
     const handleSave = () => {
         onSave(localTasks);
-        setNotification({ msg: 'Modifications enregistrées.', type: 'success' });
-        setTimeout(() => {
-            setNotification(null);
-        }, 3000);
+        setNotification({ msg: 'Planification enregistrée avec succès.', type: 'success' });
+        setTimeout(() => setNotification(null), 2500);
     };
 
-    const handleColorChange = (disciplineName: string, color: string) => {
-        setDisciplineColors(prev => new Map(prev).set(disciplineName, color));
-    };
+    const toggleSelect = (id: number) =>
+        setSelectedIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
 
-    // ---- Stats ----
-    const selectedDuration = useMemo(() => {
-        return localTasks.filter(t => selectedIds.includes(t.id)).reduce((sum, t) => sum + t.DUREE, 0);
-    }, [localTasks, selectedIds]);
+    const allFilteredSelected =
+        filteredQueueTasks.length > 0 && filteredQueueTasks.every(t => selectedIds.includes(t.id));
 
-    const selectedBreakdown = useMemo(() => {
-        const breakdown: Record<string, number> = {};
-        localTasks.filter(t => selectedIds.includes(t.id)).forEach(t => {
-            const d = t.DISCIPLINE || 'N/A';
-            breakdown[d] = (breakdown[d] || 0) + t.DUREE;
-        });
-        return breakdown;
-    }, [localTasks, selectedIds]);
-
-    const localScheduledTasks = useMemo(() => localTasks.filter(t => t.isScheduled && t['START DATE'] && t['END DATE']), [localTasks]);
-
-    // Auto-scroll logic: scroll Gantt to start when a new task is scheduled
-    useEffect(() => {
-        if (ganttContainerRef.current) {
-            // A short timeout ensures the new UI layout is applied before scrolling
-            setTimeout(() => {
-                if (ganttContainerRef.current) {
-                    ganttContainerRef.current.scrollLeft = 0;
-                    ganttContainerRef.current.scrollTop = 0;
-                }
-            }, 100);
+    const toggleSelectAll = () => {
+        if (allFilteredSelected) {
+            setSelectedIds(prev => prev.filter(id => !filteredQueueTasks.some(t => t.id === id)));
+        } else {
+            setSelectedIds(prev => Array.from(new Set([...prev, ...filteredQueueTasks.map(t => t.id)])));
         }
-    }, [localScheduledTasks.length]);
+    };
+
+    const selectedDuration = useMemo(
+        () => localTasks.filter(t => selectedIds.includes(t.id)).reduce((s, t) => s + (t.DUREE || 0), 0),
+        [localTasks, selectedIds]
+    );
 
     if (!isOpen) return null;
 
     const selectedForAssistant = localTasks.filter(t => selectedIds.includes(t.id));
+    const progressPct = localTasks.length > 0 ? Math.round((localScheduledTasks.length / localTasks.length) * 100) : 0;
 
     return (
-        <div className="fixed inset-0 z-[70] bg-slate-950 flex flex-col animate-in fade-in duration-200">
-
-            {/* ============ TOP BAR ============ */}
-            <header className="flex-shrink-0 flex items-center justify-between px-6 py-3 border-b border-white/5 bg-slate-950/95 backdrop-blur-xl relative z-10">
-                <div className="flex items-center gap-5">
-                    {/* Logo/Brand */}
-                    <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center shadow-[0_0_15px_rgba(99,102,241,0.2)]">
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#818cf8" strokeWidth="2.5">
-                                <path d="M13 10V3L4 14h7v7l9-11h-7z" />
-                            </svg>
-                        </div>
-                        <div>
-                            <h1 className="text-xs font-black text-white uppercase tracking-[0.25em]">Live Scheduling</h1>
-                            <p className="text-[8px] font-bold text-indigo-400 uppercase tracking-[0.2em] opacity-80">Mode Ordonnancement Temps Réel</p>
-                        </div>
+        <div className="fixed inset-0 z-[70] bg-[#060911] text-slate-100 flex flex-col overflow-hidden">
+            {/* ── UNIFIED DARK OBSIDIAN TACTICAL TOP HEADER ─────────────────── */}
+            <header className="px-5 py-3 bg-[#0b1120] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4 shrink-0">
+                <div className="flex items-center gap-4">
+                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center shadow-lg shadow-indigo-500/25 text-base">
+                        ⚡
+                    </div>
+                    <div>
+                        <p className="text-[9px] font-black uppercase tracking-[0.25em] text-cyan-400">
+                            Ordonnancement Temps Réel
+                        </p>
+                        <h1 className="text-sm sm:text-base font-black text-white uppercase tracking-tight">
+                            Live Scheduling — Vue Globale (Full Overview)
+                        </h1>
                     </div>
 
-                    {/* Divider */}
-                    <div className="h-8 w-px bg-white/5"></div>
-
-                    {/* Stats chips */}
-                    <div className="flex items-center gap-3">
-                        <div className="flex items-center gap-2 px-3 py-1.5 bg-white/[0.03] rounded-xl border border-white/5">
-                            <div className="w-1.5 h-1.5 rounded-full bg-slate-500"></div>
-                            <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest">{localTasks.length} MISSIONS</span>
-                        </div>
-                        <div className="flex items-center gap-2 px-3 py-1.5 bg-emerald-500/5 rounded-xl border border-emerald-500/20">
-                            <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></div>
-                            <span className="text-[9px] font-black text-emerald-400 uppercase tracking-widest">{localScheduledTasks.length} PLANIFIÉES</span>
-                        </div>
-                        {selectedIds.length > 0 && (
-                            <div className="flex items-center gap-2 px-3 py-1.5 bg-indigo-500/10 rounded-xl border border-indigo-500/30 animate-in fade-in duration-200">
-                                <div className="w-1.5 h-1.5 rounded-full bg-indigo-400"></div>
-                                <span className="text-[9px] font-black text-indigo-300 uppercase tracking-widest">{selectedIds.length} SÉLECTIONNÉES · {selectedDuration.toFixed(2)}H</span>
-                            </div>
-                        )}
+                    <div className="hidden lg:flex items-center gap-2 ml-2 pl-4 border-l border-white/10 text-[11px] font-mono">
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-black">
+                            {localScheduledTasks.length}/{localTasks.length} planifiées ({progressPct}%)
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-violet-500/15 border border-violet-500/30 text-violet-200 font-black">
+                            Pic : {timeline.globalPeak} pers.
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-white/[0.04] border border-white/10 text-slate-300 font-bold">
+                            📅 {timeline.days[0]?.label} → {timeline.days[timeline.days.length - 1]?.label}
+                        </span>
                     </div>
                 </div>
 
-                {/* Right controls */}
-                <div className="flex items-center gap-3">
-                    {/* Gantt filter */}
-                    <div className="flex items-center gap-2 bg-white/[0.03] border border-white/5 rounded-xl px-3 py-1.5">
-                        <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest">Gantt:</span>
-                        <button onClick={() => setFilterMode('all')} className={`text-[9px] px-2 py-1 rounded-lg font-black transition-all ${filterMode === 'all' ? 'bg-indigo-600 text-white' : 'text-slate-500 hover:text-slate-300'}`}>Complet</button>
-                        <button onClick={() => setFilterMode('range')} className={`text-[9px] px-2 py-1 rounded-lg font-black transition-all ${filterMode === 'range' ? 'bg-indigo-600 text-white' : 'text-slate-500 hover:text-slate-300'}`}>Fenêtre</button>
-                        {filterMode === 'range' && (
-                            <div className="flex items-center gap-1 ml-1">
-                                <input type="datetime-local" value={rangeStart} onChange={e => setRangeStart(e.target.value)} className="bg-black/40 border border-white/10 rounded-lg px-2 py-1 text-[8px] text-slate-300 w-36 focus:outline-none" />
-                                <span className="text-slate-600 text-[9px]">→</span>
-                                <input type="datetime-local" value={rangeEnd} onChange={e => setRangeEnd(e.target.value)} className="bg-black/40 border border-white/10 rounded-lg px-2 py-1 text-[8px] text-slate-300 w-36 focus:outline-none" />
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Zoom */}
-                    <div className="flex items-center gap-2 bg-white/[0.03] border border-white/5 rounded-xl px-3 py-1.5">
-                        <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest">Zoom:</span>
-                        <select value={timelineOptions.unit} onChange={e => setTimelineOptions(prev => ({ ...prev, unit: e.target.value as 'Heures' | 'Jours' }))} className="bg-transparent text-[9px] text-slate-300 font-black focus:outline-none">
-                            <option value="Heures">H</option>
-                            <option value="Jours">J</option>
-                        </select>
-                        <input type="number" value={timelineOptions.interval} min={1} onChange={e => setTimelineOptions(prev => ({ ...prev, interval: Math.max(1, parseInt(e.target.value, 10) || 1) }))} className="bg-transparent w-8 text-center text-[9px] text-slate-300 font-black focus:outline-none" />
-                    </div>
-
-
-
-                    {/* Hover toggle */}
-                    <label className="flex items-center gap-2 cursor-pointer px-3 py-1.5 bg-white/[0.03] border border-white/5 rounded-xl hover:bg-white/[0.05] transition-all group">
-                        <input type="checkbox" checked={isHoverEnabled} onChange={e => setIsHoverEnabled(e.target.checked)} className="w-3.5 h-3.5 accent-indigo-500" />
-                        <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest group-hover:text-slate-300 transition-colors">Survol</span>
-                    </label>
-
-                    {/* Divider */}
-                    <div className="h-8 w-px bg-white/5"></div>
-
-                    {/* Assistant button */}
+                <div className="flex flex-wrap items-center gap-2">
                     <button
+                        type="button"
+                        onClick={() => setIsGanttFullWidth(v => !v)}
+                        className={`px-3 py-2 rounded-xl text-xs font-black border transition-all ${
+                            isGanttFullWidth
+                                ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                                : 'bg-white/[0.04] hover:bg-white/[0.10] border-white/10 text-slate-300 hover:text-white'
+                        }`}
+                        title="Masquer ou afficher le panneau de gauche pour une vue 100% Gantt"
+                    >
+                        {isGanttFullWidth ? '◧ Afficher File' : '⛶ Gantt Plein Écran'}
+                    </button>
+
+                    <button
+                        type="button"
                         onClick={() => setIsAssistantOpen(true)}
                         disabled={selectedIds.length === 0}
-                        className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:opacity-30 text-white rounded-xl transition-all text-[10px] font-black uppercase tracking-widest shadow-lg shadow-indigo-900/40 active:scale-95 disabled:cursor-not-allowed"
+                        className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-500 hover:from-indigo-400 hover:to-cyan-400 disabled:from-slate-800 disabled:to-slate-800 disabled:opacity-35 text-slate-950 disabled:text-slate-400 text-xs font-black transition-all shadow-lg"
                     >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
-                        Assistant {selectedIds.length > 0 ? `(${selectedIds.length})` : ''}
+                        ⚡ Assistant ({selectedIds.length})
                     </button>
 
-                    {/* Save */}
                     <button
+                        type="button"
                         onClick={handleSave}
-                        className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl transition-all text-[10px] font-black uppercase tracking-widest shadow-lg shadow-emerald-900/40 active:scale-95"
+                        className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition-all shadow-lg shadow-emerald-500/20"
                     >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M5 13l4 4L19 7" /></svg>
-                        Sauvegarder
+                        ✓ Sauvegarder
                     </button>
 
-                    <button onClick={onClose} className="w-9 h-9 flex items-center justify-center rounded-xl bg-white/5 border border-white/5 text-slate-500 hover:text-white hover:bg-white/10 transition-all text-lg font-black">
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        className="w-9 h-9 rounded-xl bg-white/[0.05] hover:bg-red-500/25 border border-white/10 hover:border-red-400/40 text-slate-300 hover:text-white text-xs font-black flex items-center justify-center transition-all"
+                        title="Fermer Live Scheduling"
+                    >
                         ✕
                     </button>
                 </div>
             </header>
 
-            {/* ============ BODY: split pane ============ */}
-            <div className="flex-1 flex overflow-hidden">
+            {/* ── MAIN SPLIT WORKSPACE ──────────────────────────────────────── */}
+            <div className="flex-1 min-h-0 flex overflow-hidden">
+                {/* LEFT PANEL: COMPACT SCHEDULING QUEUE */}
+                {!isGanttFullWidth && (
+                    <aside className="w-[360px] xl:w-[400px] shrink-0 bg-[#080d1a] border-r border-white/[0.08] flex flex-col min-h-0">
+                        {/* Search + Status Pills + Filter Toggle */}
+                        <div className="p-3.5 border-b border-white/[0.07] space-y-2.5 bg-[#0a1020]">
+                            <div className="flex items-center gap-2">
+                                <input
+                                    type="search"
+                                    value={searchTerm}
+                                    onChange={e => setSearchTerm(e.target.value)}
+                                    placeholder="Rechercher tâche, OT, équipement..."
+                                    className="flex-1 bg-[#050914] border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => setIsFilterOpen(v => !v)}
+                                    className={`px-2.5 py-2 rounded-xl border text-[11px] font-black transition-all ${
+                                        isFilterOpen || filterDiscipline !== 'ALL' || filterEquipement !== 'ALL' || filterFamille !== 'ALL'
+                                            ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200'
+                                            : 'bg-white/[0.04] border-white/10 text-slate-300 hover:text-white'
+                                    }`}
+                                    title="Filtres avancés"
+                                >
+                                    🎛️
+                                </button>
+                            </div>
 
-                {/* ===== LEFT: Task List ===== */}
-                <div
-                    className={`${isLeftPanelCollapsed ? 'w-0 opacity-0 border-r-0' : 'w-[44%] xl:w-[40%] border-r border-white/5'} flex flex-col bg-slate-950 overflow-hidden transition-all duration-300 ease-in-out`}
-                >
+                            {/* Status Switcher */}
+                            <div className="grid grid-cols-3 gap-1 bg-black/40 p-1 rounded-xl border border-white/[0.06]">
+                                {[
+                                    { id: 'unscheduled' as const, label: `En attente (${unscheduledCount})` },
+                                    { id: 'scheduled' as const, label: `Planifiées (${localScheduledTasks.length})` },
+                                    { id: 'all' as const, label: `Toutes (${localTasks.length})` },
+                                ].map(s => (
+                                    <button
+                                        key={s.id}
+                                        type="button"
+                                        onClick={() => setFilterStatus(s.id)}
+                                        className={`py-1.5 rounded-lg text-[10px] font-black transition-all ${
+                                            filterStatus === s.id
+                                                ? 'bg-indigo-500 text-white shadow'
+                                                : 'text-slate-400 hover:text-white'
+                                        }`}
+                                    >
+                                        {s.label}
+                                    </button>
+                                ))}
+                            </div>
 
-                    {/* Filters */}
-                    <div className="flex-shrink-0 px-4 pt-4 pb-3 space-y-3 border-b border-white/5 bg-slate-950/80">
-                        {/* Search */}
-                        <div className="relative">
-                            <svg className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="11" cy="11" r="8" /><path d="m21 21-4.35-4.35" /></svg>
-                            <input
-                                type="text"
-                                value={searchTerm}
-                                onChange={e => setSearchTerm(e.target.value)}
-                                placeholder="Scannage des missions, équipements ou familles..."
-                                className="w-full bg-black/40 border border-white/10 rounded-xl pl-9 pr-4 py-2.5 text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:ring-1 focus:ring-indigo-500 transition-all"
-                            />
-                            {searchTerm && (
-                                <button onClick={() => setSearchTerm('')} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white">✕</button>
-                            )}
-                        </div>
-
-                        {/* Filter dropdowns */}
-                        <div className="flex flex-wrap gap-2">
-                            <FilterDropdown label="Discipline" options={disciplines} value={filterDiscipline} onChange={setFilterDiscipline} />
-                            <FilterDropdown label="Équipement" options={equipements} value={filterEquipement} onChange={setFilterEquipement} />
-                            <FilterDropdown label="Famille" options={familles} value={filterFamille} onChange={setFilterFamille} />
-                            <FilterDropdown label="Maintenance" options={maintenances} value={filterMaintenance} onChange={setFilterMaintenance} />
-
-                            {/* Status filter */}
-                            <div className="flex flex-col gap-1">
-                                <span className="text-[8px] font-black text-slate-500 uppercase tracking-[0.2em]">Statut</span>
-                                <div className="flex gap-1">
-                                    {(['all', 'unscheduled', 'scheduled'] as const).map(s => (
-                                        <button
-                                            key={s}
-                                            onClick={() => setFilterStatus(s)}
-                                            className={`px-2 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all border ${filterStatus === s
-                                                ? 'bg-indigo-600 border-indigo-500 text-white'
-                                                : 'bg-black/40 border-white/10 text-slate-500 hover:text-slate-200 hover:border-white/20'
-                                                }`}
-                                        >
-                                            {s === 'all' ? 'Tout' : s === 'unscheduled' ? 'En attente' : 'Planifiées'}
-                                        </button>
-                                    ))}
+                            {isFilterOpen && (
+                                <div className="grid grid-cols-1 gap-2 pt-2 border-t border-white/[0.06]">
+                                    <select
+                                        value={filterDiscipline}
+                                        onChange={e => setFilterDiscipline(e.target.value)}
+                                        className="bg-[#050914] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                                    >
+                                        <option value="ALL">Toutes les disciplines</option>
+                                        {disciplines.map(d => (
+                                            <option key={d} value={d}>{d}</option>
+                                        ))}
+                                    </select>
+                                    <select
+                                        value={filterEquipement}
+                                        onChange={e => setFilterEquipement(e.target.value)}
+                                        className="bg-[#050914] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                                    >
+                                        <option value="ALL">Tous les équipements</option>
+                                        {equipments.map(eq => (
+                                            <option key={eq} value={eq}>{eq}</option>
+                                        ))}
+                                    </select>
+                                    <select
+                                        value={filterFamille}
+                                        onChange={e => setFilterFamille(e.target.value)}
+                                        className="bg-[#050914] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                                    >
+                                        <option value="ALL">Toutes les familles</option>
+                                        {families.map(f => (
+                                            <option key={f} value={f}>{f}</option>
+                                        ))}
+                                    </select>
                                 </div>
+                            )}
+
+                            <div className="flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
+                                <button
+                                    type="button"
+                                    onClick={toggleSelectAll}
+                                    className="font-black text-cyan-300 hover:text-white"
+                                >
+                                    {allFilteredSelected ? 'Tout désélectionner' : `Tout sélectionner (${filteredQueueTasks.length})`}
+                                </button>
+                                <span>{filteredQueueTasks.length} résultat(s)</span>
                             </div>
                         </div>
 
-                        {/* Selection summary */}
-                        <div className="flex items-center justify-between">
-                            <span className="text-[9px] font-black text-slate-600 uppercase tracking-widest">
-                                {filteredTasks.length} RÉSULTAT{filteredTasks.length !== 1 ? 'S' : ''}
+                        {/* Queue List */}
+                        <div className="flex-1 overflow-y-auto custom-scrollbar p-2.5 space-y-2">
+                            {filteredQueueTasks.length === 0 ? (
+                                <div className="py-12 text-center text-xs text-slate-500">
+                                    {filterStatus === 'unscheduled'
+                                        ? '✅ Toutes les tâches sont ordonnancées !'
+                                        : 'Aucune tâche dans ce filtre.'}
+                                </div>
+                            ) : (
+                                filteredQueueTasks.map(t => {
+                                    const isSel = selectedIds.includes(t.id);
+                                    const isSched = Boolean(t.isScheduled && t['START DATE'] && t['END DATE']);
+                                    const clr = discColorMap[t.DISCIPLINE || 'Autre'] || '#3b82f6';
+                                    return (
+                                        <div
+                                            key={t.id}
+                                            onClick={() => toggleSelect(t.id)}
+                                            className={`p-3 rounded-2xl border cursor-pointer transition-all space-y-1.5 ${
+                                                isSel
+                                                    ? 'bg-cyan-500/15 border-cyan-400/60 shadow-lg shadow-cyan-500/10'
+                                                    : 'bg-white/[0.025] hover:bg-white/[0.05] border-white/[0.07]'
+                                            }`}
+                                        >
+                                            <div className="flex items-start gap-2.5">
+                                                <div
+                                                    className={`w-4 h-4 mt-0.5 rounded border flex items-center justify-center shrink-0 ${
+                                                        isSel ? 'bg-cyan-500 border-cyan-400' : 'border-white/25 bg-black/30'
+                                                    }`}
+                                                >
+                                                    {isSel && (
+                                                        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="4">
+                                                            <path d="M5 13l4 4L19 7" />
+                                                        </svg>
+                                                    )}
+                                                </div>
+                                                <div className="min-w-0 flex-1">
+                                                    <p className="text-xs font-black text-white leading-snug line-clamp-2">
+                                                        {t['GLOBAL TASKS'] || `Tâche #${t.id}`}
+                                                    </p>
+                                                    <div className="flex items-center gap-1.5 mt-1 text-[10px] text-slate-400">
+                                                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: clr }} />
+                                                        <span className="font-bold text-slate-300 truncate">{t.DISCIPLINE}</span>
+                                                        <span>·</span>
+                                                        <span className="truncate">{t['Nom Equipement'] || '—'}</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            <div className="flex items-center justify-between pt-1.5 border-t border-white/[0.06] text-[10px] font-mono">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="text-white font-black">{t.DUREE}h</span>
+                                                    <span className="text-cyan-300 font-bold">{t.EFFECTIF} p.</span>
+                                                    {t.mode === '24H' && (
+                                                        <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 text-[9px] font-black">
+                                                            24H
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <span
+                                                    className={`px-2 py-0.5 rounded-md text-[9px] font-sans font-black whitespace-nowrap ${
+                                                        isSched
+                                                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                                            : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                                                    }`}
+                                                >
+                                                    {isSched ? 'Planifiée' : 'À planifier'}
+                                                </span>
+                                            </div>
+                                        </div>
+                                    );
+                                })
+                            )}
+                        </div>
+
+                        {/* Left Footer Selection Summary */}
+                        <div className="p-3 border-t border-white/[0.08] bg-[#0a1020] flex items-center justify-between gap-2">
+                            <div className="text-[11px] font-mono">
+                                <span className="text-slate-400">Sélection : </span>
+                                <strong className="text-cyan-300">{selectedIds.length}</strong>
+                                <span className="text-slate-500"> · </span>
+                                <strong className="text-white">{selectedDuration.toFixed(0)}h</strong>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setIsAssistantOpen(true)}
+                                disabled={selectedIds.length === 0}
+                                className="px-3.5 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-30 text-white text-[11px] font-black transition-all"
+                            >
+                                ⚡ Ordonnancer ({selectedIds.length})
+                            </button>
+                        </div>
+                    </aside>
+                )}
+
+                {/* RIGHT PANEL: DARK OBSIDIAN FULL-OVERVIEW GANTT */}
+                <div className="flex-1 min-w-0 flex flex-col bg-[#060911] overflow-hidden">
+                    {/* Dark Gantt Sub-Toolbar (NO MORE BLINDING WHITE BAR!) */}
+                    <div className="px-4 py-2.5 bg-[#0a1020] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 mr-1">
+                                Grouper par :
                             </span>
-                            {selectedIds.length > 0 && (
-                                <button onClick={() => setSelectedIds([])} className="text-[9px] font-black text-indigo-400 hover:text-indigo-300 uppercase tracking-wider transition-colors">
-                                    Désélectionner tout ({selectedIds.length})
+                            <div className="flex items-center bg-black/40 p-0.5 rounded-xl border border-white/10">
+                                {[
+                                    { id: 'discipline' as const, label: 'Discipline' },
+                                    { id: 'equipment' as const, label: 'Équipement' },
+                                    { id: 'family' as const, label: 'Famille' },
+                                    { id: 'chrono' as const, label: 'Chrono' },
+                                ].map(g => (
+                                    <button
+                                        key={g.id}
+                                        type="button"
+                                        onClick={() => setGroupMode(g.id)}
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all ${
+                                            groupMode === g.id ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                                        }`}
+                                    >
+                                        {g.label}
+                                    </button>
+                                ))}
+                            </div>
+
+                            <button
+                                type="button"
+                                onClick={() => setShowDependencies(v => !v)}
+                                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black border transition-all ${
+                                    showDependencies
+                                        ? 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200'
+                                        : 'bg-white/[0.04] border-white/10 text-slate-400 hover:text-white'
+                                }`}
+                            >
+                                🔗 Dépendances
+                            </button>
+
+                            {focusedTaskId !== null && (
+                                <button
+                                    type="button"
+                                    onClick={() => setFocusedTaskId(null)}
+                                    className="px-2.5 py-1.5 rounded-xl text-[11px] font-black bg-cyan-500/20 border border-cyan-400/40 text-cyan-200"
+                                >
+                                    ↺ Effacer focus
                                 </button>
                             )}
                         </div>
+
+                        {/* Clean Zoom Controls */}
+                        <div className="flex items-center gap-1 bg-black/40 p-0.5 rounded-xl border border-white/10">
+                            {[
+                                { pct: 100, label: '⊡ Vue Complète' },
+                                { pct: 150, label: '150%' },
+                                { pct: 220, label: '220%' },
+                                { pct: 300, label: '300%' },
+                            ].map(z => (
+                                <button
+                                    key={z.pct}
+                                    type="button"
+                                    onClick={() => setGanttZoomPct(z.pct)}
+                                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition-all ${
+                                        ganttZoomPct === z.pct
+                                            ? 'bg-emerald-500 text-slate-950'
+                                            : 'text-slate-400 hover:text-white'
+                                    }`}
+                                >
+                                    {z.label}
+                                </button>
+                            ))}
+                        </div>
                     </div>
 
-                    {/* Task Table */}
-                    <div className="flex-1 overflow-y-auto custom-scrollbar">
-                        <table className="w-full text-xs border-separate border-spacing-0">
-                            <thead className="sticky top-0 z-10">
-                                <tr className="bg-slate-900/95 backdrop-blur-xl">
-                                    <th className="w-8 px-3 py-3 border-b border-white/5">
-                                        <input
-                                            type="checkbox"
-                                            checked={allFilteredSelected}
-                                            ref={el => { if (el) el.indeterminate = someFilteredSelected; }}
-                                            onChange={toggleSelectAll}
-                                            className="w-3.5 h-3.5 rounded accent-indigo-500"
-                                        />
-                                    </th>
-                                    <th className="px-3 py-3 text-left border-b border-white/5">
-                                        <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest">Mission</span>
-                                    </th>
-                                    <th className="px-2 py-3 text-right border-b border-white/5 w-16">
-                                        <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest">Durée</span>
-                                    </th>
-                                    <th className="px-2 py-3 text-center border-b border-white/5 w-20">
-                                        <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest">Statut</span>
-                                    </th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {filteredTasks.map((task, idx) => {
-                                    const isSelected = selectedIds.includes(task.id);
-                                    const disciplineColor = disciplineColors.get(task.DISCIPLINE || '') || '#6366f1';
-                                    return (
-                                        <tr
-                                            key={task.id}
-                                            onClick={() => toggleSelect(task.id)}
-                                            className={`group/row cursor-pointer border-b border-white/[0.03] transition-all duration-100 ${isSelected
-                                                ? 'bg-indigo-500/10 border-indigo-500/20'
-                                                : 'hover:bg-white/[0.02]'
-                                                }`}
-                                        >
-                                            <td className="px-3 py-2.5">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={isSelected}
-                                                    onChange={() => toggleSelect(task.id)}
-                                                    onClick={e => e.stopPropagation()}
-                                                    className="w-3.5 h-3.5 rounded accent-indigo-500"
-                                                />
-                                            </td>
-                                            <td className="px-3 py-2.5">
-                                                <div className="flex flex-col gap-0.5">
-                                                    <div className="flex items-center gap-2">
-                                                        <div className="w-1 h-3 rounded-sm shrink-0" style={{ backgroundColor: disciplineColor + '99' }}></div>
-                                                        <span className="text-[10px] font-bold text-slate-200 leading-tight line-clamp-1 group-hover/row:text-white transition-colors">
-                                                            <Highlight text={task['GLOBAL TASKS'] || ''} highlight={searchTerm} />
+                    {/* Gantt Scrollable Canvas */}
+                    {localScheduledTasks.length === 0 ? (
+                        <div className="flex-1 flex flex-col items-center justify-center text-center p-10">
+                            <p className="text-3xl mb-2">📊</p>
+                            <h3 className="text-base font-black text-white">Aucune tâche ordonnancée</h3>
+                            <p className="text-xs text-slate-400 mt-1">
+                                Sélectionnez une ou plusieurs tâches à gauche puis cliquez sur ⚡ Assistant pour les voir apparaître ici en temps réel.
+                            </p>
+                        </div>
+                    ) : (
+                        <div className="flex-1 overflow-auto custom-scrollbar relative">
+                            <div style={{ minWidth: ganttZoomPct === 100 ? '100%' : `${ganttZoomPct}%` }} className="flex flex-col">
+                                {/* STICKY DAY-BY-DAY HEADER WITH DAILY SIMULTANEOUS PEAK */}
+                                <div className="sticky top-0 z-30 flex bg-[#0b1224] border-b border-white/10 shadow-lg">
+                                    <div className="w-[270px] xl:w-[310px] shrink-0 px-4 py-2.5 border-r border-white/10 flex items-center justify-between bg-[#0b1224] sticky left-0 z-40">
+                                        <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
+                                            Interventions ({localScheduledTasks.length})
+                                        </span>
+                                        <span className="text-[9px] font-mono text-slate-500">Pic / jour</span>
+                                    </div>
+                                    <div className="flex-1 grid" style={{ gridTemplateColumns: `repeat(${timeline.days.length}, minmax(0, 1fr))` }}>
+                                        {timeline.days.map(d => {
+                                            const isPeakDay = d.peak > 0 && d.peak >= timeline.globalPeak * 0.85;
+                                            return (
+                                                <div
+                                                    key={d.startMs}
+                                                    className="px-1 py-2 border-r border-white/[0.05] text-center flex flex-col items-center justify-center gap-1"
+                                                >
+                                                    <span className="text-[10px] font-black text-slate-200 truncate w-full">
+                                                        {d.label}
+                                                    </span>
+                                                    <span
+                                                        className={`text-[9px] font-mono font-black px-1.5 py-0.5 rounded ${
+                                                            d.peak === 0
+                                                                ? 'text-slate-600'
+                                                                : isPeakDay
+                                                                  ? 'bg-red-500/20 text-red-300 border border-red-500/35'
+                                                                  : 'bg-cyan-500/15 text-cyan-300'
+                                                        }`}
+                                                    >
+                                                        {d.peak}p
+                                                    </span>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+
+                                {/* GANTT ROWS + SVG DEPENDENCY OVERLAY */}
+                                <div className="relative flex">
+                                    {/* Left Sticky Task Labels Column (ZERO BRIGHT WHITE CHECKBOXES!) */}
+                                    <div className="w-[270px] xl:w-[310px] shrink-0 sticky left-0 z-20 bg-[#080d1a] border-r border-white/10">
+                                        {ganttGroups.map(grp => (
+                                            <React.Fragment key={`lbl-${grp.key}`}>
+                                                <div
+                                                    style={{ height: `${GROUP_H}px` }}
+                                                    className="px-4 flex items-center justify-between bg-[#0d152a] border-b border-white/[0.07]"
+                                                >
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: grp.color }} />
+                                                        <span className="text-[11px] font-black uppercase tracking-wider text-white truncate">
+                                                            {grp.key}
                                                         </span>
                                                     </div>
-                                                    <div className="flex items-center gap-2 pl-3">
-                                                        <span className="text-[8px] text-slate-600 font-bold uppercase tracking-wider">{task.DISCIPLINE}</span>
-                                                        {task['Nom Equipement'] && <span className="text-[8px] text-slate-700">· {task['Nom Equipement']}</span>}
-                                                    </div>
-                                                    {task.isScheduled && task['START DATE'] && task['END DATE'] && (
-                                                        <div className="flex items-center gap-1.5 pl-3 mt-0.5">
-                                                            <span className="text-[8px] font-mono text-emerald-500">
-                                                                {task['START DATE'].toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                                                            </span>
-                                                            <span className="text-slate-700 text-[8px]">→</span>
-                                                            <span className="text-[8px] font-mono text-blue-400">
-                                                                {task['END DATE'].toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                                                            </span>
-                                                            {task["TYPE D'EQUIPE"] && (
-                                                                <span className="text-[7px] font-black text-slate-600 bg-white/5 px-1.5 py-0.5 rounded">
-                                                                    {task["TYPE D'EQUIPE"]}
+                                                    <span className="text-[10px] font-mono font-black text-slate-400 shrink-0">
+                                                        {grp.tasks.length}
+                                                    </span>
+                                                </div>
+                                                {grp.tasks.map(t => {
+                                                    const clr = discColorMap[t.DISCIPLINE || 'Autre'] || '#3b82f6';
+                                                    const isFoc = focusedTaskId === t.id;
+                                                    return (
+                                                        <div
+                                                            key={`t-lbl-${t.id}`}
+                                                            onClick={() => setFocusedTaskId(prev => (prev === t.id ? null : t.id))}
+                                                            style={{ height: `${ROW_H}px` }}
+                                                            className={`px-4 flex items-center gap-2.5 border-b border-white/[0.04] cursor-pointer transition-colors ${
+                                                                isFoc ? 'bg-cyan-500/15' : 'hover:bg-white/[0.04]'
+                                                            }`}
+                                                        >
+                                                            <span
+                                                                className="w-2 h-2 rounded-full shrink-0"
+                                                                style={{ backgroundColor: clr }}
+                                                            />
+                                                            <div className="min-w-0 flex-1">
+                                                                <p className="text-[11px] font-bold text-slate-100 truncate" title={t['GLOBAL TASKS']}>
+                                                                    {t['GLOBAL TASKS']}
+                                                                </p>
+                                                                <div className="flex items-center gap-2 text-[9px] text-slate-400 font-mono">
+                                                                    <span className="truncate">{t['Nom Equipement'] || t.DISCIPLINE}</span>
+                                                                    <span>·</span>
+                                                                    <span className="text-cyan-300 font-bold">{t.EFFECTIF}p</span>
+                                                                    {t.isKeyEvent && <span className="text-amber-400 font-black">★</span>}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </React.Fragment>
+                                        ))}
+                                    </div>
+
+                                    {/* Right Timeline Bars Area */}
+                                    <div className="flex-1 relative" style={{ height: `${taskRowGeometry.totalHeight}px` }}>
+                                        {/* Day Vertical Gridlines */}
+                                        <div
+                                            className="absolute inset-0 grid pointer-events-none"
+                                            style={{ gridTemplateColumns: `repeat(${timeline.days.length}, minmax(0, 1fr))` }}
+                                        >
+                                            {timeline.days.map(d => (
+                                                <div key={`grid-${d.startMs}`} className="border-r border-white/[0.04]" />
+                                            ))}
+                                        </div>
+
+                                        {/* Dependency Connectors SVG */}
+                                        {showDependencies && (
+                                            <svg
+                                                className="absolute inset-0 w-full h-full pointer-events-none z-10"
+                                                viewBox={`0 0 1000 ${taskRowGeometry.totalHeight}`}
+                                                preserveAspectRatio="none"
+                                            >
+                                                {localScheduledTasks.flatMap(t =>
+                                                    (t.predecessor || []).map(pid => {
+                                                        const pGeom = taskRowGeometry.map.get(pid);
+                                                        const sGeom = taskRowGeometry.map.get(t.id);
+                                                        if (!pGeom || !sGeom) return null;
+                                                        const isHighlighted = focusedTaskId === t.id || focusedTaskId === pid;
+                                                        const x1 = pGeom.rightPct * 10;
+                                                        const y1 = pGeom.yCenter;
+                                                        const x2 = sGeom.leftPct * 10;
+                                                        const y2 = sGeom.yCenter;
+                                                        const midX = x1 + Math.max(8, (x2 - x1) / 2);
+                                                        return (
+                                                            <path
+                                                                key={`dep-${pid}-${t.id}`}
+                                                                d={`M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}`}
+                                                                fill="none"
+                                                                stroke={isHighlighted ? '#22d3ee' : pGeom.color}
+                                                                strokeWidth={isHighlighted ? 2.4 : 1.3}
+                                                                strokeOpacity={focusedTaskId !== null ? (isHighlighted ? 0.95 : 0.12) : 0.45}
+                                                            />
+                                                        );
+                                                    })
+                                                )}
+                                            </svg>
+                                        )}
+
+                                        {/* Group Separators & Rich Task Bars */}
+                                        {ganttGroups.map(grp => (
+                                            <React.Fragment key={`bars-${grp.key}`}>
+                                                <div
+                                                    style={{ height: `${GROUP_H}px` }}
+                                                    className="bg-[#0d152a]/70 border-b border-white/[0.07]"
+                                                />
+                                                {grp.tasks.map(t => {
+                                                    const geom = taskRowGeometry.map.get(t.id);
+                                                    if (!geom) return null;
+                                                    const widthPct = Math.max(1.2, geom.rightPct - geom.leftPct);
+                                                    const teamBadge = getCleanTeamBadge(t);
+                                                    const barLabel = `${teamBadge ? `${teamBadge} · ` : ''}${t.DUREE}h`;
+                                                    const isWideEnough = widthPct >= 7;
+                                                    const isFoc = focusedTaskId === t.id;
+                                                    const isDimmed =
+                                                        focusedTaskId !== null &&
+                                                        !isFoc &&
+                                                        !(t.predecessor || []).includes(focusedTaskId) &&
+                                                        !(localScheduledTasks.find(x => x.id === focusedTaskId)?.predecessor || []).includes(t.id);
+
+                                                    return (
+                                                        <div
+                                                            key={`bar-row-${t.id}`}
+                                                            style={{ height: `${ROW_H}px` }}
+                                                            className="relative border-b border-white/[0.04]"
+                                                        >
+                                                            <div
+                                                                onClick={() => setFocusedTaskId(prev => (prev === t.id ? null : t.id))}
+                                                                onMouseEnter={e => setHoveredBarTask({ task: t, x: e.clientX, y: e.clientY })}
+                                                                onMouseMove={e => setHoveredBarTask({ task: t, x: e.clientX, y: e.clientY })}
+                                                                onMouseLeave={() => setHoveredBarTask(null)}
+                                                                style={{
+                                                                    left: `${geom.leftPct}%`,
+                                                                    width: `${widthPct}%`,
+                                                                    backgroundColor: geom.color,
+                                                                }}
+                                                                className={`absolute top-2 bottom-2 rounded-lg px-2 flex items-center justify-between cursor-pointer z-20 transition-all shadow-md ${
+                                                                    isFoc ? 'ring-2 ring-white scale-[1.02]' : 'hover:brightness-110'
+                                                                } ${isDimmed ? 'opacity-25' : 'opacity-95'}`}
+                                                            >
+                                                                {isWideEnough && (
+                                                                    <span className="text-[10px] font-mono font-black text-slate-950 truncate">
+                                                                        {barLabel}
+                                                                    </span>
+                                                                )}
+                                                                {t.isKeyEvent && (
+                                                                    <span className="text-[10px] text-slate-950 font-black ml-1 shrink-0">★</span>
+                                                                )}
+                                                            </div>
+                                                            {!isWideEnough && (
+                                                                <span
+                                                                    style={{ left: `calc(${geom.rightPct}% + 6px)` }}
+                                                                    className={`absolute top-1/2 -translate-y-1/2 text-[9px] font-mono font-bold text-slate-300 whitespace-nowrap pointer-events-none z-20 ${
+                                                                        isDimmed ? 'opacity-20' : 'opacity-90'
+                                                                    }`}
+                                                                >
+                                                                    {barLabel}
                                                                 </span>
                                                             )}
                                                         </div>
-                                                    )}
-                                                </div>
-                                            </td>
-                                            <td className="px-2 py-2.5 text-right">
-                                                <span className={`text-[11px] font-black font-mono tabular-nums ${isSelected ? 'text-indigo-300' : 'text-slate-400'}`}>
-                                                    {task.DUREE.toFixed(2)}<span className="text-[8px] text-slate-600 ml-0.5">h</span>
-                                                </span>
-                                            </td>
-                                            <td className="px-2 py-2.5 text-center">
-                                                <StatusBadge isScheduled={task.isScheduled} />
-                                            </td>
-                                        </tr>
-                                    );
-                                })}
-                                {filteredTasks.length === 0 && (
-                                    <tr>
-                                        <td colSpan={4} className="px-6 py-16 text-center">
-                                            <div className="flex flex-col items-center gap-3">
-                                                <div className="w-12 h-12 rounded-2xl bg-white/5 flex items-center justify-center opacity-30">
-                                                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><circle cx="11" cy="11" r="8" /><path d="m21 21-4.35-4.35" /></svg>
-                                                </div>
-                                                <p className="text-[10px] font-black text-slate-600 uppercase tracking-widest">Aucune mission trouvée</p>
-                                            </div>
-                                        </td>
-                                    </tr>
-                                )}
-                            </tbody>
-                        </table>
-                    </div>
-
-                    {/* Bottom action bar */}
-                    {selectedIds.length > 0 && (
-                        <div className="flex-shrink-0 px-4 py-3 bg-slate-950/90 border-t border-indigo-500/20 flex items-center justify-between animate-in slide-in-from-bottom duration-200">
-                            <div className="flex items-center gap-2">
-                                <div className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse"></div>
-                                <span className="text-[9px] font-black text-indigo-300 uppercase tracking-widest">
-                                    {selectedIds.length} SÉLECTIONNÉE{selectedIds.length > 1 ? 'S' : ''} · {selectedDuration.toFixed(2)}H TOTAL
-                                </span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                                {Object.entries(selectedBreakdown).map(([disc, dur]) => (
-                                    <div key={disc} className="flex items-center gap-1.5 px-2 py-1 bg-white/5 rounded-lg border border-white/5">
-                                        <div className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: disciplineColors.get(disc) || '#6366f1' }}></div>
-                                        <span className="text-[8px] font-black text-slate-400 uppercase">{disc}</span>
-                                        <span className="text-[8px] font-black text-slate-300">{dur.toFixed(1)}h</span>
+                                                    );
+                                                })}
+                                            </React.Fragment>
+                                        ))}
                                     </div>
-                                ))}
+                                </div>
                             </div>
                         </div>
                     )}
                 </div>
-
-                {/* ===== RIGHT: Live Gantt ===== */}
-                <div className="flex-1 flex flex-col overflow-hidden bg-white">
-                    {/* Gantt label */}
-                    <div className="flex-shrink-0 px-5 py-2.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
-                        <div className="flex items-center gap-4">
-                            <div className="flex items-center gap-2">
-                                <div className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse"></div>
-                                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Gantt Live</span>
-                            </div>
-
-                            <button
-                                onClick={() => setIsLeftPanelCollapsed(!isLeftPanelCollapsed)}
-                                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all shadow-sm ${isLeftPanelCollapsed
-                                    ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-500'
-                                    : 'bg-white hover:bg-slate-100 border border-slate-200 text-slate-500'
-                                    }`}
-                            >
-                                {isLeftPanelCollapsed ? (
-                                    <>
-                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M15 18l-6-6 6-6" /></svg>
-                                        Afficher Tâches
-                                    </>
-                                ) : (
-                                    <>
-                                        Plein Écran
-                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M9 18l6-6-6-6" /></svg>
-                                    </>
-                                )}
-                            </button>
-                        </div>
-                        <div className="flex items-center gap-3 text-[9px] text-slate-400 font-bold uppercase tracking-widest">
-                            <span>{localScheduledTasks.length} tâches planifiées</span>
-                        </div>
-                    </div>
-
-                    {/* Gantt chart */}
-                    <div ref={ganttContainerRef} className="flex-1 overflow-auto gantt-scroll-container p-2">
-                        {localScheduledTasks.length > 0 ? (
-                            <ProfessionalGanttChart
-                                results={ganttResults}
-                                parameters={parameters}
-                                familyOrder={familyOrder}
-                                setFamilyOrder={setFamilyOrder}
-                                customCriticalPaths={[]}
-                                isColdStopFlow={true}
-                                timelineOptions={timelineOptions}
-                                disciplineColors={disciplineColors}
-                                showFlow={false}
-                                showChronology={false}
-                                filter={currentFilter}
-                                onTaskBlockSequenceChange={handleTaskBlockSequenceChange}
-                                isHoverDetailsEnabled={isHoverEnabled}
-                            />
-                        ) : (
-                            <div className="flex flex-col items-center justify-center h-full gap-5 opacity-30 pointer-events-none">
-                                <div className="w-20 h-20 rounded-3xl bg-slate-100 flex items-center justify-center">
-                                    <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" className="text-slate-400">
-                                        <rect x="3" y="4" width="18" height="3" rx="1" /><rect x="3" y="9" width="10" height="3" rx="1" /><rect x="3" y="14" width="14" height="3" rx="1" /><rect x="3" y="19" width="7" height="3" rx="1" />
-                                    </svg>
-                                </div>
-                                <div className="text-center">
-                                    <p className="text-sm font-black text-slate-500 uppercase tracking-widest mb-1">Gantt Vide</p>
-                                    <p className="text-xs text-slate-400">Planifiez des tâches pour les voir apparaître ici</p>
-                                </div>
-                            </div>
-                        )}
-                    </div>
-                </div>
             </div>
 
-            {/* ============ SCHEDULING ASSISTANT MODAL ============ */}
+            {/* ── FLOATING HOVER TOOLTIP ────────────────────────────────────── */}
+            {hoveredBarTask && (
+                <div
+                    style={{
+                        left: `${Math.min(window.innerWidth - 310, hoveredBarTask.x + 14)}px`,
+                        top: `${Math.min(window.innerHeight - 170, hoveredBarTask.y + 14)}px`,
+                    }}
+                    className="fixed z-[150] w-72 rounded-2xl bg-[#070e20]/95 backdrop-blur-xl border border-white/15 p-3.5 shadow-2xl pointer-events-none space-y-1.5"
+                >
+                    <p className="text-xs font-black text-white leading-snug">{hoveredBarTask.task['GLOBAL TASKS']}</p>
+                    <div className="flex flex-wrap gap-1.5 text-[10px]">
+                        <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-bold">
+                            {hoveredBarTask.task.DISCIPLINE}
+                        </span>
+                        {getCleanTeamBadge(hoveredBarTask.task) && (
+                            <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 font-mono font-black">
+                                {getCleanTeamBadge(hoveredBarTask.task)}
+                            </span>
+                        )}
+                        <span className="px-1.5 py-0.5 rounded bg-white/10 text-slate-200 font-mono font-bold">
+                            {hoveredBarTask.task.EFFECTIF}p · {hoveredBarTask.task.DUREE}h
+                        </span>
+                    </div>
+                    <p className="text-[10px] font-mono text-emerald-300 pt-1 border-t border-white/10">
+                        {fmtShortDT(new Date(hoveredBarTask.task['START DATE']!))} →{' '}
+                        {fmtShortDT(new Date(hoveredBarTask.task['END DATE']!))}
+                    </p>
+                </div>
+            )}
+
+            {/* ── SCHEDULING ASSISTANT MODAL ────────────────────────────────── */}
             <SchedulingModal
                 isOpen={isAssistantOpen}
                 onClose={() => setIsAssistantOpen(false)}
@@ -803,8 +1031,6 @@ export const LiveSchedulingModal: React.FC<LiveSchedulingModalProps> = ({
                 shutdownEnd={shutdownParams.shutdownEnd}
             />
 
-
-            {/* ============ TEAM TASKS MODAL ============ */}
             <TeamTasksModal
                 isOpen={!!viewingTeamData}
                 onClose={() => setViewingTeamData(null)}
@@ -812,14 +1038,12 @@ export const LiveSchedulingModal: React.FC<LiveSchedulingModalProps> = ({
                 tasks={viewingTeamData?.tasks || []}
             />
 
-            {/* ============ NOTIFICATION ============ */}
             {notification && (
-                <div className={`fixed bottom-6 right-6 z-[200] px-6 py-4 rounded-2xl font-black text-xs uppercase tracking-widest shadow-2xl animate-in slide-in-from-bottom duration-300 flex items-center gap-3 ${notification.type === 'success' ? 'bg-emerald-600 text-white shadow-emerald-900/50' : 'bg-red-600 text-white shadow-red-900/50'}`}>
-                    {notification.type === 'success' ? (
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M5 13l4 4L19 7" /></svg>
-                    ) : (
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M12 9v2m0 4h.01" /></svg>
-                    )}
+                <div
+                    className={`fixed bottom-5 right-5 z-[200] px-5 py-3 rounded-2xl font-black text-xs shadow-2xl ${
+                        notification.type === 'success' ? 'bg-emerald-500 text-slate-950' : 'bg-red-500 text-white'
+                    }`}
+                >
                     {notification.msg}
                 </div>
             )}

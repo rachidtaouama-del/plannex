@@ -1,61 +1,136 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
-    MapPin, Navigation, Printer, Search, Compass, Circle, CheckCircle2,
-    Filter, Calendar, Wind, Droplets, AlertTriangle,
-    Cloud, RefreshCw, ChevronDown, X, ExternalLink
+    MapPin, Navigation, Search, Compass, Circle, CheckCircle2,
+    Filter, Wind, Droplets, AlertTriangle,
+    Cloud, RefreshCw, X, ExternalLink, Map as MapIcon, FileText, QrCode, Layers
 } from 'lucide-react';
+import { QRCodeCanvas } from 'qrcode.react';
+import {
+    searchPlacesUniversal,
+    reverseGeocodeRich,
+    evaluateHseWeather,
+    generateExecutiveLiveMapReportPDF,
+    getGoogleMapsUrl,
+    hasValidTaskGps,
+    resolveTaskTeamLabel,
+    WMO_CODES,
+    HSE_MODE_LABELS,
+    CATEGORY_BADGES,
+    type HseWeatherMode,
+    type SiteLocation,
+    type PlaceSuggestion,
+    type WeatherDay,
+    type SiteWeather,
+} from '../services/liveMapReportService';
 import type { SchedulingTaskData } from '../types';
 
 interface LiveNavigationPageProps {
     tasks: SchedulingTaskData[];
     onBack: () => void;
+    projectId?: string;
+    projectName?: string;
 }
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-interface WeatherDay {
-    date: string;
-    label: string;
-    maxTemp: number;
-    minTemp: number;
-    windSpeed: number;
-    precipProb: number;
-    weatherCode: number;
-    status: 'safe' | 'warning' | 'danger';
-    alerts: string[];
-}
+// ─── Storage & Parsing Helpers ────────────────────────────────────────────────
+const RECENT_LOCS_KEY = 'planex_site_recent_locs_v1';
+const DEFAULT_LOC_KEY = 'planex_site_loc_default_v1';
+const projectLocKey = (projectId?: string) => (projectId ? `planex_site_loc_${projectId}` : DEFAULT_LOC_KEY);
 
-interface SiteWeather {
-    current: { temp: number; wind: number; precipProb: number; weatherCode: number; label: string };
-    forecast: WeatherDay[];
-    lat: number; lng: number;
-    loadedAt: string;
-}
-
-const WMO: Record<number, { label: string; icon: string }> = {
-    0: { label: 'Dégagé', icon: '☀️' }, 1: { label: 'Principalement dégagé', icon: '🌤️' },
-    2: { label: 'Partiellement nuageux', icon: '⛅' }, 3: { label: 'Couvert', icon: '☁️' },
-    45: { label: 'Brouillard', icon: '🌫️' }, 48: { label: 'Brouillard givrant', icon: '🌫️' },
-    51: { label: 'Bruine légère', icon: '🌦️' }, 61: { label: 'Pluie légère', icon: '🌧️' },
-    63: { label: 'Pluie modérée', icon: '🌧️' }, 65: { label: 'Pluie forte', icon: '⛈️' },
-    71: { label: 'Neige légère', icon: '🌨️' }, 80: { label: 'Averses', icon: '🌦️' },
-    81: { label: 'Averses modérées', icon: '🌧️' }, 95: { label: 'Orage', icon: '⛈️' },
+const loadRecentLocations = (): SiteLocation[] => {
+    try {
+        const raw = localStorage.getItem(RECENT_LOCS_KEY);
+        return raw ? JSON.parse(raw) : [];
+    } catch {
+        return [];
+    }
 };
 
-const getWxStatus = (w: { maxTemp: number; minTemp: number; windSpeed: number; precipProb: number }, mode: 'general' | 'crane' | 'concrete'): { status: 'safe' | 'warning' | 'danger'; alerts: string[] } => {
-    const alerts: string[] = [];
-    let status: 'safe' | 'warning' | 'danger' = 'safe';
-
-    if (mode === 'crane') {
-        if (w.windSpeed > 50) { alerts.push('Levage INTERDIT: Vent > 50 km/h'); status = 'danger'; }
-        else if (w.windSpeed > 30) { alerts.push('Levage à risque: Vent > 30 km/h'); status = 'warning'; }
-    } else if (mode === 'concrete') {
-        if (w.maxTemp > 35 || w.minTemp < 5) { alerts.push('Bétonnage RISQUE: Température critique'); status = 'danger'; }
-        else if (w.maxTemp > 30 || w.minTemp < 8) { alerts.push('Conditions marginales pour béton'); status = 'warning'; }
-    } else {
-        if (w.precipProb > 70) { alerts.push('Pluie > 70% — Peinture/Soudage RISQUE'); status = 'warning'; }
-        if (w.windSpeed > 40) { alerts.push('Vents forts — Travaux en hauteur RISQUE'); status = 'warning'; }
+const persistSiteLocation = (loc: SiteLocation, projectId?: string) => {
+    try {
+        if (projectId) {
+            localStorage.setItem(projectLocKey(projectId), JSON.stringify(loc));
+        }
+        localStorage.setItem(DEFAULT_LOC_KEY, JSON.stringify(loc));
+        const key = `${loc.lat.toFixed(4)},${loc.lng.toFixed(4)}`;
+        const existing = loadRecentLocations().filter(x => `${x.lat.toFixed(4)},${x.lng.toFixed(4)}` !== key);
+        localStorage.setItem(RECENT_LOCS_KEY, JSON.stringify([loc, ...existing].slice(0, 6)));
+    } catch {
+        // ignore storage quota errors
     }
-    return { status, alerts };
+};
+
+const loadInitialSiteLocation = (
+    projectId?: string,
+    taskCoords?: { lat: number; lng: number } | null
+): SiteLocation | null => {
+    try {
+        if (projectId) {
+            const savedProj = localStorage.getItem(projectLocKey(projectId));
+            if (savedProj) {
+                const parsed = JSON.parse(savedProj);
+                if (parsed && typeof parsed.lat === 'number' && typeof parsed.lng === 'number') return parsed;
+            }
+        }
+        if (taskCoords) {
+            return {
+                lat: taskCoords.lat,
+                lng: taskCoords.lng,
+                name: 'Site Projet (Coordonnées DATA)',
+                suggestedZoom: 16,
+                source: 'tasks',
+            };
+        }
+        const savedDefault = localStorage.getItem(DEFAULT_LOC_KEY);
+        if (savedDefault) {
+            const parsed = JSON.parse(savedDefault);
+            if (parsed && typeof parsed.lat === 'number' && typeof parsed.lng === 'number') return parsed;
+        }
+    } catch {
+        // ignore
+    }
+    return null;
+};
+
+/**
+ * Extracts GPS coordinates from a Google Maps URL or raw "lat, lng" input.
+ */
+const parseCoordsOrMapsUrl = (raw: string): { lat: number; lng: number } | null => {
+    const s = raw.trim();
+    if (!s) return null;
+
+    const validate = (latStr: string, lngStr: string) => {
+        const lat = parseFloat(latStr);
+        const lng = parseFloat(lngStr);
+        if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 && (lat !== 0 || lng !== 0)) {
+            return { lat, lng };
+        }
+        return null;
+    };
+
+    const pinMatch = s.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/);
+    if (pinMatch) {
+        const res = validate(pinMatch[1], pinMatch[2]);
+        if (res) return res;
+    }
+
+    const atMatch = s.match(/@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/);
+    if (atMatch) {
+        const res = validate(atMatch[1], atMatch[2]);
+        if (res) return res;
+    }
+
+    const qMatch = s.match(/(?:[?&](?:q|ll|query|center)=|\/place\/)(-?\d+(?:\.\d+)?)(?:,|%2C|\s)+(-?\d+(?:\.\d+)?)/i);
+    if (qMatch) {
+        const res = validate(qMatch[1], qMatch[2]);
+        if (res) return res;
+    }
+
+    const rawMatch = s.match(/^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]+\s*(-?\d{1,3}(?:\.\d+)?)\s*$/);
+    if (rawMatch) {
+        return validate(rawMatch[1], rawMatch[2]);
+    }
+
+    return null;
 };
 
 const parseAnyDate = (raw: any): Date | null => {
@@ -65,7 +140,12 @@ const parseAnyDate = (raw: any): Date | null => {
         const d = new Date(Math.round((raw - 25569) * 86400 * 1000));
         return isNaN(d.getTime()) ? null : d;
     }
-    try { const d = new Date(String(raw)); return isNaN(d.getTime()) ? null : d; } catch { return null; }
+    try {
+        const d = new Date(String(raw));
+        return isNaN(d.getTime()) ? null : d;
+    } catch {
+        return null;
+    }
 };
 
 const fmtDate = (raw: any, includeTime = false): string => {
@@ -79,196 +159,1001 @@ const fmtDate = (raw: any, includeTime = false): string => {
 
 const toIsoDate = (d: Date): string => d.toISOString().split('T')[0];
 
-const getMapsUrl = (lat: number, lng: number) =>
-    `https://www.google.com/maps/place/${lat},${lng}/@${lat},${lng},18z`;
-
-const getQRUrl = (lat: number, lng: number) => {
-    const mapsUrl = getMapsUrl(lat, lng);
-    return `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(mapsUrl)}&format=png&ecc=M&margin=1`;
+const resolveMaintenanceType = (task: SchedulingTaskData): string => {
+    return String(task['Type de Maintenance'] || (task as any)['Type de maintenance'] || '').trim();
 };
 
-// ─── Weather Fetch ────────────────────────────────────────────────────────────
-const fetchWeather = async (lat: number, lng: number, forecastDays = 16): Promise<SiteWeather> => {
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&daily=temperature_2m_max,temperature_2m_min,windspeed_10m_max,precipitation_probability_max,weathercode&current_weather=true&windspeed_unit=kmh&timezone=auto&forecast_days=${forecastDays}`;
+// ─── Lazy Leaflet Loader for Interactive Map Picker ───────────────────────────
+let leafletPromise: Promise<any> | null = null;
+const ensureLeafletLoaded = (): Promise<any> => {
+    if ((window as any).L) return Promise.resolve((window as any).L);
+    if (leafletPromise) return leafletPromise;
+
+    leafletPromise = new Promise((resolve, reject) => {
+        if (!document.getElementById('leaflet-cdn-css')) {
+            const link = document.createElement('link');
+            link.id = 'leaflet-cdn-css';
+            link.rel = 'stylesheet';
+            link.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css';
+            document.head.appendChild(link);
+        }
+        const script = document.createElement('script');
+        script.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js';
+        script.async = true;
+        script.onload = () => resolve((window as any).L);
+        script.onerror = () => {
+            leafletPromise = null;
+            reject(new Error('Impossible de charger la carte interactive (vérifiez votre connexion internet).'));
+        };
+        document.head.appendChild(script);
+    });
+    return leafletPromise;
+};
+
+// ─── Shared Rich Place Suggestion Row ─────────────────────────────────────────
+const PlaceSuggestionList: React.FC<{
+    suggestions: PlaceSuggestion[];
+    onPick: (s: PlaceSuggestion) => void;
+    className?: string;
+}> = ({ suggestions, onPick, className = '' }) => {
+    if (suggestions.length === 0) return null;
+    return (
+        <div className={`bg-[#0f172a] border border-white/15 rounded-xl shadow-2xl overflow-hidden max-h-72 overflow-y-auto ${className}`}>
+            {suggestions.map(s => {
+                const badge = CATEGORY_BADGES[s.category] || CATEGORY_BADGES.landmark;
+                return (
+                    <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => onPick(s)}
+                        className="w-full px-4 py-2.5 text-left hover:bg-blue-500/10 border-b border-white/5 last:border-b-0 flex items-center justify-between gap-3 transition-colors"
+                    >
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                            <span className={`mt-0.5 px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-wider border shrink-0 ${badge.colorClass}`}>
+                                {badge.short}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                                <div className="text-xs font-black text-white truncate">{s.name}</div>
+                                {s.subtitle && <div className="text-[10px] text-slate-400 truncate">{s.subtitle}</div>}
+                            </div>
+                        </div>
+                        <span className="text-[10px] font-mono text-emerald-400/90 shrink-0">
+                            {s.latitude.toFixed(4)}, {s.longitude.toFixed(4)}
+                        </span>
+                    </button>
+                );
+            })}
+        </div>
+    );
+};
+
+// ─── Interactive Map Picker Modal (Satellite Hybride + Satellite Pur + Plan) ──
+const InteractiveMapPickerModal: React.FC<{
+    initialLocation: SiteLocation | null;
+    onSelect: (loc: SiteLocation) => void;
+    onClose: () => void;
+}> = ({ initialLocation, onSelect, onClose }) => {
+    const defaultLat = initialLocation?.lat ?? 33.595;
+    const defaultLng = initialLocation?.lng ?? -7.618;
+    const [pickedLat, setPickedLat] = useState<number>(defaultLat);
+    const [pickedLng, setPickedLng] = useState<number>(defaultLng);
+    const [pickedZoom, setPickedZoom] = useState<number>(initialLocation?.suggestedZoom ?? 16);
+    const [siteLabel, setSiteLabel] = useState<string>(initialLocation?.name || '');
+    const [siteAddress, setSiteAddress] = useState<string | undefined>(initialLocation?.addressLine);
+    const [siteRegion, setSiteRegion] = useState<string | undefined>(initialLocation?.region);
+    const [siteCountry, setSiteCountry] = useState<string | undefined>(initialLocation?.country);
+    const [siteCategory, setSiteCategory] = useState<SiteLocation['category']>(initialLocation?.category);
+    const [layerType, setLayerType] = useState<'hybrid' | 'satellite' | 'street'>('hybrid');
+    const [mapReady, setMapReady] = useState(false);
+    const [mapError, setMapError] = useState('');
+    const [searchQuery, setSearchQuery] = useState('');
+    const [suggestions, setSuggestions] = useState<PlaceSuggestion[]>([]);
+    const [isSearching, setIsSearching] = useState(false);
+
+    const mapContainerRef = useRef<HTMLDivElement | null>(null);
+    const mapInstanceRef = useRef<any>(null);
+    const markerRef = useRef<any>(null);
+    const layerGroupRef = useRef<any>(null);
+
+    const updatePointFromMap = useCallback(async (lat: number, lng: number, fly = false, zoom = 17) => {
+        const cleanLat = Number(lat.toFixed(6));
+        const cleanLng = Number(lng.toFixed(6));
+        setPickedLat(cleanLat);
+        setPickedLng(cleanLng);
+        setPickedZoom(zoom);
+        if (markerRef.current) {
+            markerRef.current.setLatLng([cleanLat, cleanLng]);
+        }
+        if (fly && mapInstanceRef.current) {
+            mapInstanceRef.current.setView([cleanLat, cleanLng], zoom);
+        }
+        const rev = await reverseGeocodeRich(cleanLat, cleanLng);
+        if (rev) {
+            setSiteLabel(rev.name);
+            setSiteAddress(rev.addressLine);
+            setSiteRegion(rev.region);
+            setSiteCountry(rev.country);
+            setSiteCategory(rev.category);
+        } else {
+            setSiteLabel(prev => prev || `Site (${cleanLat.toFixed(4)}, ${cleanLng.toFixed(4)})`);
+        }
+    }, []);
+
+    useEffect(() => {
+        let cancelled = false;
+        ensureLeafletLoaded()
+            .then(L => {
+                if (cancelled || !mapContainerRef.current) return;
+                const map = L.map(mapContainerRef.current, {
+                    center: [defaultLat, defaultLng],
+                    zoom: initialLocation ? (initialLocation.suggestedZoom ?? 15) : 7,
+                    zoomControl: true,
+                });
+                mapInstanceRef.current = map;
+                layerGroupRef.current = L.layerGroup().addTo(map);
+
+                const customIcon = L.divIcon({
+                    className: 'planex-map-pin',
+                    html: `<div style="width:28px;height:28px;border-radius:50%;background:#10b981;border:3px solid #ffffff;box-shadow:0 4px 18px rgba(0,0,0,0.75);display:flex;align-items:center;justify-content:center;"><div style="width:7px;height:7px;border-radius:50%;background:#fff;"></div></div>`,
+                    iconSize: [28, 28],
+                    iconAnchor: [14, 14],
+                });
+
+                const marker = L.marker([defaultLat, defaultLng], { draggable: true, icon: customIcon }).addTo(map);
+                markerRef.current = marker;
+
+                marker.on('dragend', () => {
+                    const pos = marker.getLatLng();
+                    updatePointFromMap(pos.lat, pos.lng, false, map.getZoom());
+                });
+
+                map.on('click', (e: any) => {
+                    updatePointFromMap(e.latlng.lat, e.latlng.lng, false, map.getZoom());
+                });
+
+                map.on('zoomend', () => {
+                    setPickedZoom(map.getZoom());
+                });
+
+                setMapReady(true);
+                setTimeout(() => map.invalidateSize(), 150);
+            })
+            .catch(err => {
+                if (!cancelled) setMapError(err?.message || 'Erreur de chargement de la carte');
+            });
+
+        return () => {
+            cancelled = true;
+            if (mapInstanceRef.current) {
+                try { mapInstanceRef.current.remove(); } catch { }
+                mapInstanceRef.current = null;
+            }
+        };
+    }, []);
+
+    // Switch Hybride / Satellite / Plan layers
+    useEffect(() => {
+        const L = (window as any).L;
+        const group = layerGroupRef.current;
+        if (!L || !group || !mapReady) return;
+        group.clearLayers();
+
+        if (layerType === 'hybrid' || layerType === 'satellite') {
+            L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+                maxZoom: 19,
+                attribution: 'Esri Satellite',
+            }).addTo(group);
+
+            if (layerType === 'hybrid') {
+                L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', {
+                    maxZoom: 19,
+                }).addTo(group);
+                L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
+                    maxZoom: 19,
+                }).addTo(group);
+            }
+        } else {
+            L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+                maxZoom: 19,
+                attribution: 'Esri Street Map',
+            }).addTo(group);
+        }
+    }, [layerType, mapReady]);
+
+    // Universal Place + Monument + Factory + City search inside modal
+    const parsedUrlCoords = useMemo(() => parseCoordsOrMapsUrl(searchQuery), [searchQuery]);
+
+    useEffect(() => {
+        const q = searchQuery.trim();
+        if (q.length < 2 || parsedUrlCoords) {
+            setSuggestions([]);
+            return;
+        }
+        const timer = setTimeout(async () => {
+            setIsSearching(true);
+            try {
+                const list = await searchPlacesUniversal(q);
+                setSuggestions(list);
+            } catch {
+                setSuggestions([]);
+            } finally {
+                setIsSearching(false);
+            }
+        }, 280);
+        return () => clearTimeout(timer);
+    }, [searchQuery, parsedUrlCoords]);
+
+    const handlePickSuggestion = (s: PlaceSuggestion) => {
+        setPickedLat(Number(s.latitude.toFixed(6)));
+        setPickedLng(Number(s.longitude.toFixed(6)));
+        setPickedZoom(s.suggestedZoom);
+        setSiteLabel(s.name);
+        setSiteAddress(s.subtitle);
+        setSiteRegion(s.region);
+        setSiteCountry(s.country);
+        setSiteCategory(s.category);
+        if (markerRef.current) markerRef.current.setLatLng([s.latitude, s.longitude]);
+        if (mapInstanceRef.current) mapInstanceRef.current.setView([s.latitude, s.longitude], s.suggestedZoom);
+        setSuggestions([]);
+        setSearchQuery('');
+    };
+
+    return (
+        <div className="fixed inset-0 z-[500] flex items-center justify-center p-4 bg-black/85">
+            <div className="w-full max-w-4xl bg-[#0b1222] border border-white/15 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+                {/* Header */}
+                <div className="px-6 py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-3 bg-[#070c18]">
+                    <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+                            <MapIcon size={18} />
+                        </div>
+                        <div>
+                            <h3 className="text-xs font-black text-white uppercase tracking-widest">Sélectionner un Lieu, Site Industriel ou Ville</h3>
+                            <p className="text-[10px] text-slate-400">Ex: Mosquée Hassan II, Complexe Jorf Lasfar, Port Tanger Med, adresse ou clic direct</p>
+                        </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <div className="flex items-center bg-black/50 border border-white/10 rounded-xl p-1">
+                            <button
+                                onClick={() => setLayerType('hybrid')}
+                                className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all flex items-center gap-1.5 ${layerType === 'hybrid' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                            >
+                                <Layers size={11} /> Satellite + Noms
+                            </button>
+                            <button
+                                onClick={() => setLayerType('satellite')}
+                                className={`px-2.5 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all ${layerType === 'satellite' ? 'bg-teal-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                            >
+                                Satellite Pur
+                            </button>
+                            <button
+                                onClick={() => setLayerType('street')}
+                                className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all flex items-center gap-1.5 ${layerType === 'street' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                            >
+                                <MapIcon size={11} /> Plan
+                            </button>
+                        </div>
+                        <button onClick={onClose} className="w-8 h-8 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white flex items-center justify-center">
+                            <X size={16} />
+                        </button>
+                    </div>
+                </div>
+
+                {/* Universal Place Search Bar inside modal */}
+                <div className="px-6 py-3 bg-[#090f1d] border-b border-white/5 relative z-[1000]">
+                    <div className="relative">
+                        <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
+                        <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={e => setSearchQuery(e.target.value)}
+                            onKeyDown={e => {
+                                if (e.key === 'Enter') {
+                                    if (parsedUrlCoords) {
+                                        updatePointFromMap(parsedUrlCoords.lat, parsedUrlCoords.lng, true, 17);
+                                        setSearchQuery('');
+                                    } else if (suggestions.length > 0) {
+                                        handlePickSuggestion(suggestions[0]);
+                                    }
+                                }
+                            }}
+                            placeholder="Rechercher un lieu précis (ex: Mosquée Hassan II, Usine, Port, Aéroport), une ville ou un lien Google Maps..."
+                            className="w-full bg-white/[0.04] border border-white/10 focus:border-emerald-500/50 rounded-xl pl-10 pr-9 py-2.5 text-xs text-white focus:outline-none"
+                        />
+                        {isSearching && <RefreshCw size={13} className="animate-spin text-emerald-400 absolute right-3.5 top-1/2 -translate-y-1/2" />}
+                    </div>
+
+                    {parsedUrlCoords && (
+                        <button
+                            onClick={() => {
+                                updatePointFromMap(parsedUrlCoords.lat, parsedUrlCoords.lng, true, 17);
+                                setSearchQuery('');
+                            }}
+                            className="mt-2 w-full px-4 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-bold flex items-center justify-between"
+                        >
+                            <span>📍 Point GPS détecté : {parsedUrlCoords.lat.toFixed(5)}, {parsedUrlCoords.lng.toFixed(5)}</span>
+                            <span className="text-[10px] font-black uppercase tracking-widest bg-emerald-500 text-black px-2.5 py-1 rounded-lg">Centrer sur ce point</span>
+                        </button>
+                    )}
+
+                    {suggestions.length > 0 && (
+                        <PlaceSuggestionList
+                            suggestions={suggestions}
+                            onPick={handlePickSuggestion}
+                            className="absolute left-6 right-6 top-full mt-1 z-[1100]"
+                        />
+                    )}
+                </div>
+
+                {/* Map Canvas */}
+                <div className="relative w-full h-[390px] bg-[#050810]">
+                    {mapError ? (
+                        <div className="inset-0 absolute flex flex-col items-center justify-center text-center p-6">
+                            <p className="text-xs font-bold text-rose-400 mb-2">{mapError}</p>
+                            <p className="text-[11px] text-slate-500">Vous pouvez quand même saisir un lieu ou des coordonnées manuellement.</p>
+                        </div>
+                    ) : (
+                        <div ref={mapContainerRef} className="w-full h-full" />
+                    )}
+                </div>
+
+                {/* Footer: Editable Site Name + Address + Coords + Confirm */}
+                <div className="px-6 py-4 bg-[#070c18] border-t border-white/10 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
+                    <div className="flex-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                        <div className="flex-1">
+                            <label className="text-[8px] font-black text-slate-500 uppercase tracking-widest block mb-1">
+                                Nom du Lieu / Site / Usine (affiché sur le rapport)
+                            </label>
+                            <input
+                                type="text"
+                                value={siteLabel}
+                                onChange={e => setSiteLabel(e.target.value)}
+                                placeholder="Ex: Mosquée Hassan II / Complexe Jorf Lasfar"
+                                className="w-full bg-white/[0.04] border border-white/10 focus:border-emerald-500/50 rounded-xl px-3.5 py-2 text-xs font-bold text-white focus:outline-none"
+                            />
+                            {siteAddress && (
+                                <p className="text-[9px] text-slate-400 truncate mt-1">📍 {siteAddress}</p>
+                            )}
+                        </div>
+                        <div className="sm:w-52">
+                            <label className="text-[8px] font-black text-slate-500 uppercase tracking-widest block mb-1">Coordonnées GPS</label>
+                            <div className="px-3 py-2 rounded-xl bg-black/40 border border-white/5 text-[11px] font-mono text-emerald-400 flex items-center justify-between">
+                                <span>{pickedLat.toFixed(5)}, {pickedLng.toFixed(5)}</span>
+                                <a
+                                    href={getGoogleMapsUrl(pickedLat, pickedLng)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="Vérifier sur Google Maps"
+                                    className="text-slate-400 hover:text-white"
+                                >
+                                    <ExternalLink size={12} />
+                                </a>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 justify-end">
+                        <button
+                            onClick={onClose}
+                            className="px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-[10px] font-black uppercase tracking-widest"
+                        >
+                            Annuler
+                        </button>
+                        <button
+                            onClick={() =>
+                                onSelect({
+                                    lat: pickedLat,
+                                    lng: pickedLng,
+                                    name: siteLabel.trim() || `Site (${pickedLat.toFixed(4)}, ${pickedLng.toFixed(4)})`,
+                                    addressLine: siteAddress,
+                                    region: siteRegion,
+                                    country: siteCountry,
+                                    category: siteCategory || 'landmark',
+                                    suggestedZoom: pickedZoom,
+                                    source: 'map',
+                                })
+                            }
+                            className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-[10px] font-black uppercase tracking-widest shadow-lg shadow-emerald-900/30"
+                        >
+                            ✓ Valider ce Lieu
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+// ─── Weather Fetch (16 Days Loaded Once for Instant 7/10/14/16 Switching) ─────
+const fetchWeather = async (lat: number, lng: number): Promise<SiteWeather> => {
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&daily=temperature_2m_max,temperature_2m_min,windspeed_10m_max,windgusts_10m_max,precipitation_probability_max,precipitation_sum,weathercode&current_weather=true&windspeed_unit=kmh&timezone=auto&forecast_days=16`;
     const res = await fetch(url);
     if (!res.ok) throw new Error('API');
     const data = await res.json();
     const daily = data.daily;
     const dayNames = ['DIM', 'LUN', 'MAR', 'MER', 'JEU', 'VEN', 'SAM'];
     const forecast: WeatherDay[] = (daily.time as string[]).map((dateStr, i) => {
-        const base = { maxTemp: daily.temperature_2m_max[i] ?? 20, minTemp: daily.temperature_2m_min[i] ?? 10, windSpeed: daily.windspeed_10m_max[i] ?? 0, precipProb: daily.precipitation_probability_max[i] ?? 0 };
-        const { status, alerts } = getWxStatus(base, 'general');
-        const d = new Date(dateStr);
-        const isToday = i === 0;
-        return { date: dateStr, label: isToday ? 'AUJ.' : dayNames[d.getDay()], weatherCode: daily.weathercode[i] ?? 0, ...base, status, alerts };
+        const base = {
+            maxTemp: daily.temperature_2m_max?.[i] ?? 20,
+            minTemp: daily.temperature_2m_min?.[i] ?? 10,
+            windSpeed: daily.windspeed_10m_max?.[i] ?? 0,
+            windGusts: daily.windgusts_10m_max?.[i] ?? daily.windspeed_10m_max?.[i] ?? 0,
+            precipProb: daily.precipitation_probability_max?.[i] ?? 0,
+            precipSum: daily.precipitation_sum?.[i] ?? 0,
+            weatherCode: daily.weathercode?.[i] ?? 0,
+        };
+        const { status, alerts } = evaluateHseWeather(base, 'general');
+        const [yyyy, mm, dd] = dateStr.split('-').map(Number);
+        const d = new Date(yyyy, (mm || 1) - 1, dd || 1);
+        const shortDate = `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}`;
+        return {
+            date: dateStr,
+            label: i === 0 ? 'AUJ.' : dayNames[d.getDay()],
+            shortDate,
+            ...base,
+            status,
+            alerts,
+        };
     });
     return {
-        current: { temp: data.current_weather?.temperature ?? 0, wind: data.current_weather?.windspeed ?? 0, precipProb: forecast[0]?.precipProb ?? 0, weatherCode: data.current_weather?.weathercode ?? 0, label: WMO[data.current_weather?.weathercode]?.label || '' },
-        forecast, lat, lng,
-        loadedAt: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
+        current: {
+            temp: data.current_weather?.temperature ?? 0,
+            wind: data.current_weather?.windspeed ?? 0,
+            precipProb: forecast[0]?.precipProb ?? 0,
+            weatherCode: data.current_weather?.weathercode ?? 0,
+            label: WMO_CODES[data.current_weather?.weathercode]?.label || 'Dégagé',
+        },
+        forecast,
+        lat,
+        lng,
+        loadedAt: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
     };
 };
 
 // ─── Weather Dashboard Card ──────────────────────────────────────────────────
-const WeatherDashboard: React.FC<{ siteCoords: { lat: number; lng: number } | null; onWeatherLoaded: (w: SiteWeather) => void }> = ({ siteCoords, onWeatherLoaded }) => {
+const WeatherDashboard: React.FC<{
+    activeLocation: SiteLocation | null;
+    onSelectLocation: (loc: SiteLocation) => void;
+    onOpenMapPicker: () => void;
+    forecastDays: number;
+    onChangeForecastDays: (d: number) => void;
+    mode: HseWeatherMode;
+    onChangeMode: (m: HseWeatherMode) => void;
+    onWeatherLoaded: (w: SiteWeather | null) => void;
+    onExportWeatherPdf: () => void;
+    isExportingPdf: boolean;
+}> = ({
+    activeLocation,
+    onSelectLocation,
+    onOpenMapPicker,
+    forecastDays,
+    onChangeForecastDays,
+    mode,
+    onChangeMode,
+    onWeatherLoaded,
+    onExportWeatherPdf,
+    isExportingPdf,
+}) => {
     const [wx, setWx] = useState<SiteWeather | null>(null);
     const [loading, setLoading] = useState(false);
-    const [mode, setMode] = useState<'general' | 'crane' | 'concrete'>('general');
+    const [fetchErr, setFetchErr] = useState('');
     const [activeDayIdx, setActiveDayIdx] = useState(0);
-    const [manualCoords, setManualCoords] = useState<{ lat: number; lng: number; name: string } | null>(null);
-    const [cityInput, setCityInput] = useState('');
+    const [isEditingLocation, setIsEditingLocation] = useState(!activeLocation);
+
+    const [placeInput, setPlaceInput] = useState('');
+    const [suggestions, setSuggestions] = useState<PlaceSuggestion[]>([]);
     const [geoSearching, setGeoSearching] = useState(false);
     const [geoError, setGeoError] = useState('');
-    const [forecastDays, setForecastDays] = useState(7);
+    const [recentLocs, setRecentLocs] = useState<SiteLocation[]>(() => loadRecentLocations());
 
-    const effectiveCoords = siteCoords || (manualCoords ? { lat: manualCoords.lat, lng: manualCoords.lng } : null);
+    useEffect(() => {
+        if (activeLocation) {
+            setIsEditingLocation(false);
+            setRecentLocs(loadRecentLocations());
+        } else {
+            setIsEditingLocation(true);
+        }
+    }, [activeLocation?.lat, activeLocation?.lng, activeLocation?.name]);
 
     const load = useCallback(async () => {
-        if (!effectiveCoords) return;
+        if (!activeLocation) return;
         setLoading(true);
+        setFetchErr('');
         try {
-            const data = await fetchWeather(effectiveCoords.lat, effectiveCoords.lng, forecastDays);
-            setWx(data); onWeatherLoaded(data);
-        } catch (e) { console.error(e); }
-        finally { setLoading(false); }
-    }, [effectiveCoords, onWeatherLoaded, forecastDays]);
+            const data = await fetchWeather(activeLocation.lat, activeLocation.lng);
+            setWx(data);
+            onWeatherLoaded(data);
+        } catch {
+            setFetchErr('Impossible de récupérer la météo (vérifiez la connexion internet).');
+        } finally {
+            setLoading(false);
+        }
+    }, [activeLocation?.lat, activeLocation?.lng, onWeatherLoaded]);
 
-    useEffect(() => { load(); }, [load]);
+    useEffect(() => {
+        load();
+    }, [load]);
 
-    const handleCitySearch = async () => {
-        const q = cityInput.trim();
-        if (!q) return;
-        setGeoSearching(true); setGeoError('');
-        try {
-            const res = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=1&language=fr&format=json`);
-            const data = await res.json();
-            if (!data.results?.length) { setGeoError('Ville introuvable. Essayez un autre nom.'); return; }
-            const r = data.results[0];
-            setManualCoords({ lat: r.latitude, lng: r.longitude, name: `${r.name}${r.country ? ', ' + r.country : ''}` });
-        } catch { setGeoError('Erreur de recherche. Vérifiez la connexion.'); }
-        finally { setGeoSearching(false); }
+    // Universal Place + Landmark + Factory + City autocomplete
+    const parsedDirectCoords = useMemo(() => parseCoordsOrMapsUrl(placeInput), [placeInput]);
+
+    useEffect(() => {
+        const q = placeInput.trim();
+        if (q.length < 2 || parsedDirectCoords) {
+            setSuggestions([]);
+            return;
+        }
+        const timer = setTimeout(async () => {
+            setGeoSearching(true);
+            setGeoError('');
+            try {
+                const list = await searchPlacesUniversal(q);
+                setSuggestions(list);
+            } catch {
+                setSuggestions([]);
+            } finally {
+                setGeoSearching(false);
+            }
+        }, 280);
+        return () => clearTimeout(timer);
+    }, [placeInput, parsedDirectCoords]);
+
+    const applyDirectCoords = async (lat: number, lng: number) => {
+        setGeoSearching(true);
+        const rev = await reverseGeocodeRich(lat, lng);
+        setGeoSearching(false);
+        const loc: SiteLocation = {
+            lat: Number(lat.toFixed(6)),
+            lng: Number(lng.toFixed(6)),
+            name: rev?.name || `Site GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+            addressLine: rev?.addressLine,
+            region: rev?.region,
+            country: rev?.country,
+            category: rev?.category || 'landmark',
+            suggestedZoom: 17,
+            source: 'manual',
+        };
+        setPlaceInput('');
+        setSuggestions([]);
+        onSelectLocation(loc);
     };
 
-    const activeDay = wx?.forecast[activeDayIdx];
-    const { alerts } = activeDay ? getWxStatus(activeDay, mode) : { alerts: [] };
-    const locationLabel = siteCoords
-        ? `${siteCoords.lat.toFixed(4)}, ${siteCoords.lng.toFixed(4)}`
-        : manualCoords?.name || null;
+    const pickSuggestion = (s: PlaceSuggestion) => {
+        setPlaceInput('');
+        setSuggestions([]);
+        onSelectLocation({
+            lat: s.latitude,
+            lng: s.longitude,
+            name: s.name,
+            addressLine: s.subtitle,
+            region: s.region,
+            country: s.country,
+            category: s.category,
+            suggestedZoom: s.suggestedZoom,
+            source: 'manual',
+        });
+    };
 
-    // If no location yet, show city search prompt
-    if (!effectiveCoords) return (
-        <div className="px-5 py-4 shrink-0">
-            <div className="bg-[#0f172a]/80 backdrop-blur-xl border border-white/10 rounded-[2rem] overflow-hidden shadow-2xl">
-                <div className="px-6 py-5 flex items-center gap-4 border-b border-white/5">
-                    <div className="w-10 h-10 rounded-xl bg-blue-500/10 flex items-center justify-center border border-blue-500/20 shrink-0">
-                        <Cloud size={18} className="text-blue-400" />
-                    </div>
-                    <div className="flex-1">
-                        <h2 className="text-[10px] font-black text-white uppercase tracking-widest mb-0.5">Météo du Site</h2>
-                        <p className="text-[9px] text-slate-500 font-bold">Aucune coordonnée GPS détectée — Entrez une ville pour afficher la météo</p>
-                    </div>
-                </div>
-                <div className="px-6 py-6">
-                    <p className="text-[9px] text-slate-500 uppercase tracking-widest font-black mb-3">🌍 Localisation Manuelle</p>
-                    <div className="flex items-center gap-3">
-                        <div className="relative flex-1">
-                            <input
-                                type="text"
-                                value={cityInput}
-                                onChange={e => setCityInput(e.target.value)}
-                                onKeyDown={e => e.key === 'Enter' && handleCitySearch()}
-                                placeholder="Ex: Alger, Paris, Casablanca..."
-                                className="w-full bg-white/[0.03] border border-white/10 rounded-xl px-4 py-3 text-[11px] text-white font-medium focus:outline-none focus:border-blue-500/50 placeholder:text-slate-600 transition-all"
-                            />
-                        </div>
-                        <button
-                            onClick={handleCitySearch}
-                            disabled={geoSearching || !cityInput.trim()}
-                            className="px-5 py-3 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white font-black text-[9px] uppercase tracking-widest rounded-xl transition-all flex items-center gap-2 shrink-0"
-                        >
-                            {geoSearching ? <RefreshCw size={12} className="animate-spin" /> : <Cloud size={12} />}
-                            {geoSearching ? 'Recherche...' : 'Charger Météo'}
-                        </button>
-                    </div>
-                    {geoError && <p className="text-[10px] text-red-400 font-bold mt-2">{geoError}</p>}
-                    <p className="text-[8px] text-slate-700 font-bold uppercase tracking-widest mt-3">
-                        Données fournies par Open-Meteo · Sans clé API requise
-                    </p>
-                </div>
-            </div>
-        </div>
-    );
+    const handlePlaceSubmit = async () => {
+        const q = placeInput.trim();
+        if (!q) return;
+        if (parsedDirectCoords) {
+            await applyDirectCoords(parsedDirectCoords.lat, parsedDirectCoords.lng);
+            return;
+        }
+        if (suggestions.length > 0) {
+            pickSuggestion(suggestions[0]);
+            return;
+        }
+        setGeoSearching(true);
+        setGeoError('');
+        try {
+            const list = await searchPlacesUniversal(q);
+            if (!list.length) {
+                setGeoError('Lieu introuvable. Essayez un autre nom, collez un lien Google Maps ou choisissez directement sur la carte.');
+                return;
+            }
+            pickSuggestion(list[0]);
+        } catch {
+            setGeoError('Erreur de recherche. Vérifiez votre connexion internet.');
+        } finally {
+            setGeoSearching(false);
+        }
+    };
+
+    const visibleDays = useMemo(() => (wx ? wx.forecast.slice(0, forecastDays) : []), [wx, forecastDays]);
+
+    useEffect(() => {
+        if (activeDayIdx >= visibleDays.length && visibleDays.length > 0) {
+            setActiveDayIdx(0);
+        }
+    }, [visibleDays.length, activeDayIdx]);
+
+    const summaryStats = useMemo(() => {
+        let safe = 0;
+        let warning = 0;
+        let danger = 0;
+        let maxWind = 0;
+        let maxGust = 0;
+        let totalRain = 0;
+        visibleDays.forEach(d => {
+            const st = evaluateHseWeather(d, mode).status;
+            if (st === 'danger') danger++;
+            else if (st === 'warning') warning++;
+            else safe++;
+            if (d.windSpeed > maxWind) maxWind = d.windSpeed;
+            if (d.windGusts > maxGust) maxGust = d.windGusts;
+            totalRain += d.precipSum || 0;
+        });
+        return { safe, warning, danger, maxWind, maxGust, totalRain };
+    }, [visibleDays, mode]);
+
+    const activeDay = visibleDays[activeDayIdx] || visibleDays[0];
+    const activeDayEval = activeDay ? evaluateHseWeather(activeDay, mode) : { status: 'safe' as const, alerts: [] };
+
+    const locationTitle = activeLocation
+        ? [activeLocation.name, activeLocation.region, activeLocation.country]
+              .filter(Boolean)
+              .filter((v, idx, arr) => arr.indexOf(v) === idx)
+              .join(', ')
+        : null;
 
     return (
         <div className="px-5 py-4 shrink-0">
-            <div className="bg-[#0f172a]/80 backdrop-blur-xl border border-white/10 rounded-[2rem] overflow-hidden shadow-2xl flex flex-col">
-                <div className="px-6 py-4 flex items-center justify-between border-b border-white/5">
-                    <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-xl bg-blue-500/10 flex items-center justify-center border border-blue-500/20"><Cloud size={16} className="text-blue-400" /></div>
-                        <div><h2 className="text-[10px] font-black text-white uppercase tracking-widest">Météo du Site</h2><p className="text-[8px] text-slate-500 font-bold uppercase tracking-tighter">{locationLabel || 'Chargement...'} · Màj {wx?.loadedAt || '--:--'}</p></div>
+            <div className="bg-[#0b1220] border border-white/10 rounded-[1.75rem] overflow-visible shadow-2xl flex flex-col">
+                {/* Top Header */}
+                <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 border-b border-white/5">
+                    <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-blue-500/10 flex items-center justify-center border border-blue-500/20 shrink-0">
+                            <Cloud size={17} className="text-blue-400" />
+                        </div>
+                        <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <h2 className="text-[11px] font-black text-white uppercase tracking-widest">
+                                    Site & Météo Opérationnelle
+                                </h2>
+                                {activeLocation && (
+                                    <a
+                                        href={getGoogleMapsUrl(activeLocation.lat, activeLocation.lng)}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-[9px] font-bold flex items-center gap-1 hover:bg-emerald-500/20 transition-colors"
+                                        title="Ouvrir ce lieu exact dans Google Maps"
+                                    >
+                                        <MapPin size={9} />
+                                        <span className="truncate max-w-[300px]">{locationTitle}</span>
+                                        <ExternalLink size={8} />
+                                    </a>
+                                )}
+                            </div>
+                            <p className="text-[9px] text-slate-500 font-bold truncate">
+                                {activeLocation
+                                    ? `${activeLocation.addressLine ? activeLocation.addressLine + ' · ' : ''}GPS ${activeLocation.lat.toFixed(4)}, ${activeLocation.lng.toFixed(4)} · Horizon ${forecastDays}J · Màj ${wx?.loadedAt || '--:--'}`
+                                    : 'Recherchez un lieu précis (ex: Mosquée Hassan II, Usine, Port), une ville, ou cliquez sur la carte'}
+                            </p>
+                        </div>
                     </div>
-                    <div className="flex items-center gap-3">
-                        <div className="flex items-center gap-2 p-1 bg-black/40 rounded-xl border border-white/5">
-                            <button onClick={() => setMode('general')} className={`px-4 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all ${mode === 'general' ? 'bg-blue-600 text-white shadow-lg' : 'text-slate-500 hover:text-white'}`}>Général</button>
-                            <button onClick={() => setMode('crane')} className={`px-4 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all ${mode === 'crane' ? 'bg-amber-600 text-white shadow-lg' : 'text-slate-500 hover:text-white'}`}>Grue</button>
-                            <button onClick={() => setMode('concrete')} className={`px-4 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all ${mode === 'concrete' ? 'bg-orange-600 text-white shadow-lg' : 'text-slate-500 hover:text-white'}`}>Béton</button>
-                        </div>
-                        {/* Days selector */}
-                        <div className="flex items-center gap-1.5 bg-black/40 border border-white/5 rounded-xl px-3 py-1">
-                            <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest">Jours</span>
-                            {[3, 5, 7, 10, 14, 16].map(d => (
-                                <button key={d} onClick={() => setForecastDays(d)} className={`w-7 h-6 rounded-md text-[9px] font-black transition-all ${forecastDays === d ? 'bg-blue-600 text-white' : 'text-slate-600 hover:text-white'}`}>{d}</button>
-                            ))}
-                        </div>
-                        {!siteCoords && manualCoords && (
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                        {/* Operational Mode Selector */}
+                        {activeLocation && (
+                            <div className="flex items-center gap-1 p-1 bg-black/40 rounded-xl border border-white/5">
+                                {(
+                                    [
+                                        ['general', 'Général', 'bg-blue-600'],
+                                        ['crane', 'Grue / Levage', 'bg-amber-600'],
+                                        ['welding', 'Soudage / Ext.', 'bg-purple-600'],
+                                        ['concrete', 'Béton / Réfract.', 'bg-orange-600'],
+                                    ] as [HseWeatherMode, string, string][]
+                                ).map(([mKey, mLbl, activeBg]) => (
+                                    <button
+                                        key={mKey}
+                                        onClick={() => onChangeMode(mKey)}
+                                        className={`px-2.5 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all ${mode === mKey ? `${activeBg} text-white shadow` : 'text-slate-500 hover:text-white'}`}
+                                    >
+                                        {mLbl}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+
+                        {/* Forecast Horizon Selector (Default 14 Days) */}
+                        {activeLocation && (
+                            <div className="flex items-center gap-1 bg-black/40 border border-white/5 rounded-xl px-2.5 py-1">
+                                <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest mr-1">Horizon</span>
+                                {[7, 10, 14, 16].map(d => (
+                                    <button
+                                        key={d}
+                                        onClick={() => onChangeForecastDays(d)}
+                                        className={`px-2 h-6 rounded-md text-[9px] font-black transition-all ${forecastDays === d ? 'bg-blue-600 text-white' : 'text-slate-500 hover:text-white'}`}
+                                    >
+                                        {d}J
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+
+                        {/* Interactive Map Picker Button */}
+                        <button
+                            onClick={onOpenMapPicker}
+                            className="px-3 py-1.5 rounded-xl text-[9px] font-black text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 transition-all uppercase tracking-widest flex items-center gap-1.5"
+                        >
+                            <MapIcon size={11} /> Carte Satellite
+                        </button>
+
+                        {/* Toggle Place / City Selector */}
+                        {activeLocation && (
                             <button
-                                onClick={() => { setManualCoords(null); setWx(null); setCityInput(''); }}
-                                className="px-3 py-1.5 rounded-lg text-[9px] font-black text-slate-500 hover:text-white border border-white/10 hover:border-white/20 transition-all uppercase tracking-widest flex items-center gap-1.5"
+                                onClick={() => setIsEditingLocation(v => !v)}
+                                className={`px-3 py-1.5 rounded-xl text-[9px] font-black border transition-all uppercase tracking-widest flex items-center gap-1.5 ${isEditingLocation ? 'bg-blue-600 text-white border-blue-500' : 'text-slate-400 hover:text-white border-white/10 hover:border-white/20'}`}
                             >
-                                <RefreshCw size={10} /> Changer
+                                <Search size={10} /> Changer de lieu
                             </button>
                         )}
-                        <button onClick={load} className="p-2 text-slate-500 hover:text-white transition-colors"><RefreshCw size={14} className={loading ? 'animate-spin' : ''} /></button>
+
+                        {/* Direct Executive Dossier (Maps + Charts + 14J Matrix) PDF Button */}
+                        {wx && activeLocation && (
+                            <button
+                                onClick={onExportWeatherPdf}
+                                disabled={isExportingPdf}
+                                className="px-3.5 py-1.5 rounded-xl text-[9px] font-black bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white transition-all uppercase tracking-widest flex items-center gap-1.5 shadow-lg shadow-blue-900/30"
+                                title="Exporter le Dossier Complet : Cartes Satellite & Plan + Graphiques + Matrice HSE 14 Jours"
+                            >
+                                {isExportingPdf ? <RefreshCw size={11} className="animate-spin" /> : <FileText size={11} />}
+                                {isExportingPdf ? 'Cartes & PDF...' : `Dossier Cartes & Météo ${forecastDays}J`}
+                            </button>
+                        )}
+
+                        {activeLocation && (
+                            <button onClick={load} className="p-2 text-slate-500 hover:text-white transition-colors" title="Actualiser la météo">
+                                <RefreshCw size={13} className={loading ? 'animate-spin text-blue-400' : ''} />
+                            </button>
+                        )}
                     </div>
                 </div>
-                {loading && !wx ? (
+
+                {/* Collapsible / Initial Universal Place & City Selector */}
+                {isEditingLocation && (
+                    <div className="px-6 py-5 bg-[#080d19] border-b border-white/5 relative z-30">
+                        <div className="flex items-center justify-between mb-2.5">
+                            <p className="text-[9px] text-emerald-400 uppercase tracking-widest font-black">
+                                📍 Rechercher un Lieu précis (Monument, Usine, Port, Adresse), une Ville ou un Lien Google Maps
+                            </p>
+                            {activeLocation && (
+                                <button onClick={() => setIsEditingLocation(false)} className="text-[9px] font-bold text-slate-500 hover:text-white">
+                                    Fermer
+                                </button>
+                            )}
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 relative">
+                            <div className="relative flex-1">
+                                <Search size={13} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
+                                <input
+                                    type="text"
+                                    value={placeInput}
+                                    onChange={e => setPlaceInput(e.target.value)}
+                                    onKeyDown={e => e.key === 'Enter' && handlePlaceSubmit()}
+                                    placeholder="Ex: Mosquée Hassan II, Complexe Jorf Lasfar, Port Tanger Med, Casablanca, lien Google Maps..."
+                                    className="w-full bg-white/[0.04] border border-white/10 focus:border-blue-500/50 rounded-xl pl-9 pr-9 py-2.5 text-xs text-white font-medium focus:outline-none placeholder:text-slate-600"
+                                />
+                                {geoSearching && <RefreshCw size={13} className="animate-spin text-blue-400 absolute right-3.5 top-1/2 -translate-y-1/2" />}
+
+                                {/* Universal Rich Autocomplete Dropdown */}
+                                {suggestions.length > 0 && (
+                                    <PlaceSuggestionList
+                                        suggestions={suggestions}
+                                        onPick={pickSuggestion}
+                                        className="absolute left-0 right-0 top-full mt-1.5 z-50"
+                                    />
+                                )}
+                            </div>
+
+                            <button
+                                onClick={handlePlaceSubmit}
+                                disabled={geoSearching || !placeInput.trim()}
+                                className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white font-black text-[10px] uppercase tracking-widest rounded-xl transition-all flex items-center justify-center gap-2 shrink-0"
+                            >
+                                {geoSearching ? <RefreshCw size={12} className="animate-spin" /> : <Cloud size={12} />}
+                                Charger ce Lieu
+                            </button>
+
+                            <button
+                                onClick={onOpenMapPicker}
+                                className="px-4 py-2.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-black text-[10px] uppercase tracking-widest rounded-xl transition-all flex items-center justify-center gap-2 shrink-0"
+                            >
+                                <MapIcon size={12} /> Choisir sur Carte
+                            </button>
+                        </div>
+
+                        {/* Direct Google Maps URL / Coords Detection Banner */}
+                        {parsedDirectCoords && (
+                            <div className="mt-2.5 px-4 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-3">
+                                <span className="text-xs font-bold text-emerald-300">
+                                    📍 Point GPS détecté : <span className="font-mono">{parsedDirectCoords.lat.toFixed(5)}, {parsedDirectCoords.lng.toFixed(5)}</span>
+                                </span>
+                                <button
+                                    onClick={() => applyDirectCoords(parsedDirectCoords.lat, parsedDirectCoords.lng)}
+                                    className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-[10px] font-black uppercase tracking-widest"
+                                >
+                                    Utiliser ce point GPS
+                                </button>
+                            </div>
+                        )}
+
+                        {geoError && <p className="text-[10px] text-rose-400 font-bold mt-2">{geoError}</p>}
+
+                        {/* Recent / Saved Sites Quick Chips */}
+                        {recentLocs.length > 0 && (
+                            <div className="mt-3 flex items-center gap-2 flex-wrap">
+                                <span className="text-[9px] font-black text-slate-600 uppercase tracking-widest">Lieux récents :</span>
+                                {recentLocs.map((r, idx) => (
+                                    <button
+                                        key={`${r.lat}-${r.lng}-${idx}`}
+                                        onClick={() => onSelectLocation(r)}
+                                        className="px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 text-[10px] font-bold text-slate-300 hover:text-white flex items-center gap-1.5 transition-all"
+                                    >
+                                        <MapPin size={9} className="text-emerald-400" />
+                                        <span>{r.name}</span>
+                                        {r.country && <span className="text-slate-500 text-[9px]">({r.country})</span>}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* Weather Content */}
+                {!activeLocation ? null : loading && !wx ? (
                     <div className="px-8 py-10 flex items-center justify-center gap-3 text-slate-500">
                         <RefreshCw size={18} className="animate-spin text-blue-400" />
-                        <span className="text-[11px] font-bold uppercase tracking-widest">Chargement des données météo...</span>
+                        <span className="text-[11px] font-bold uppercase tracking-widest">Chargement des prévisions {forecastDays} jours...</span>
                     </div>
+                ) : fetchErr && !wx ? (
+                    <div className="px-6 py-6 text-center text-xs font-bold text-rose-400">{fetchErr}</div>
                 ) : wx ? (
                     <>
-                        <div className="px-8 py-6 flex items-center justify-between gap-8">
-                            <div className="flex items-center gap-6">
-                                <span className="text-6xl">{WMO[wx.current.weatherCode || 0]?.icon}</span>
-                                <div><div className="flex items-baseline gap-1"><span className="text-5xl font-black text-white">{wx.current.temp.toFixed(0)}</span><span className="text-2xl font-bold text-slate-500">°C</span></div><p className="text-xs font-black text-slate-400 uppercase tracking-widest">{wx.current.label}</p></div>
+                        {/* Current Weather + 14-Day HSE Summary Strip */}
+                        <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-6 border-b border-white/5 bg-white/[0.01]">
+                            <div className="flex items-center gap-5">
+                                <span className="text-5xl">{WMO_CODES[wx.current.weatherCode || 0]?.icon || '🌤️'}</span>
+                                <div>
+                                    <div className="flex items-baseline gap-1">
+                                        <span className="text-4xl font-black text-white">{wx.current.temp.toFixed(0)}</span>
+                                        <span className="text-lg font-bold text-slate-500">°C</span>
+                                        <span className="ml-2 text-[10px] font-black text-slate-400 uppercase tracking-widest">{wx.current.label}</span>
+                                    </div>
+                                    <div className="flex items-center gap-4 mt-1 text-[11px] font-bold text-slate-400">
+                                        <span className="flex items-center gap-1 text-cyan-400"><Wind size={12} /> {wx.current.wind.toFixed(0)} km/h</span>
+                                        <span className="flex items-center gap-1 text-blue-400"><Droplets size={12} /> {wx.current.precipProb}% pluie</span>
+                                    </div>
+                                </div>
                             </div>
-                            <div className="flex items-center gap-12">
-                                <div className="flex flex-col items-center gap-1"><Wind className="text-cyan-400" size={24} /><span className="text-2xl font-black text-white">{wx.current.wind.toFixed(0)}</span><span className="text-[9px] font-bold text-slate-500 uppercase">km/h</span></div>
-                                <div className="flex flex-col items-center gap-1"><Droplets className="text-blue-400" size={24} /><span className="text-2xl font-black text-white">{wx.current.precipProb}%</span><span className="text-[9px] font-bold text-slate-500 uppercase">Pluie</span></div>
+
+                            {/* 14-Day HSE Operational Summary Pills */}
+                            <div className="flex items-center gap-2.5 flex-wrap">
+                                <div className="px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-center min-w-[95px]">
+                                    <div className="text-base font-black text-emerald-400 leading-none">{summaryStats.safe} j</div>
+                                    <div className="text-[8px] font-black text-emerald-300/70 uppercase tracking-widest mt-1">Favorables</div>
+                                </div>
+                                <div className="px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-center min-w-[95px]">
+                                    <div className="text-base font-black text-amber-400 leading-none">{summaryStats.warning} j</div>
+                                    <div className="text-[8px] font-black text-amber-300/70 uppercase tracking-widest mt-1">Vigilance</div>
+                                </div>
+                                <div className="px-3.5 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-center min-w-[95px]">
+                                    <div className="text-base font-black text-rose-400 leading-none">{summaryStats.danger} j</div>
+                                    <div className="text-[8px] font-black text-rose-300/70 uppercase tracking-widest mt-1">Critiques</div>
+                                </div>
+                                <div className="px-3.5 py-2 rounded-xl bg-white/[0.03] border border-white/10 text-center min-w-[110px]">
+                                    <div className="text-sm font-black text-cyan-300 leading-none">
+                                        {summaryStats.maxWind.toFixed(0)} <span className="text-[10px] text-slate-400">km/h</span>
+                                    </div>
+                                    <div className="text-[8px] font-black text-slate-500 uppercase tracking-widest mt-1">
+                                        Pic Vent (Raf. {summaryStats.maxGust.toFixed(0)})
+                                    </div>
+                                </div>
                             </div>
                         </div>
-                        <div className="px-6 pb-6 pt-2 grid gap-3" style={{ gridTemplateColumns: `repeat(${Math.min(forecastDays, 10)}, minmax(0, 1fr))` }}>
-                            {wx.forecast.slice(0, forecastDays).map((d, i) => {
-                                const { status } = getWxStatus(d, mode); const isSelected = activeDayIdx === i;
-                                const borderColor = isSelected ? 'border-blue-500/50 bg-blue-500/5' : status === 'danger' ? 'border-red-500/30' : status === 'warning' ? 'border-amber-500/30' : 'border-white/5';
+
+                        {/* 7-column Grid (2 clean rows of 7 for 14 Days) */}
+                        <div className="px-6 py-4 grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2.5">
+                            {visibleDays.map((d, i) => {
+                                const { status } = evaluateHseWeather(d, mode);
+                                const isSelected = activeDayIdx === i;
+                                const statusColors =
+                                    status === 'danger'
+                                        ? 'border-rose-500/40 bg-rose-500/[0.06]'
+                                        : status === 'warning'
+                                        ? 'border-amber-500/35 bg-amber-500/[0.04]'
+                                        : 'border-white/[0.07] bg-white/[0.015]';
+                                const dotColor =
+                                    status === 'danger' ? 'bg-rose-500' : status === 'warning' ? 'bg-amber-400' : 'bg-emerald-400';
+
                                 return (
-                                    <button key={i} onClick={() => setActiveDayIdx(i)} className={`flex flex-col items-center py-4 rounded-2xl border transition-all duration-300 ${borderColor} ${isSelected ? 'scale-105 shadow-xl' : 'hover:border-white/20'}`}>
-                                        <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-3">{d.label}</span>
-                                        <span className="text-3xl mb-4">{WMO[d.weatherCode]?.icon}</span>
-                                        <div className="flex flex-col items-center gap-0.5 mb-3"><span className="text-lg font-black text-white">{d.maxTemp.toFixed(0)}°</span><span className="text-[10px] font-bold text-slate-600">{d.minTemp.toFixed(0)}°</span></div>
-                                        <div className="flex items-center gap-1 text-[9px] font-bold text-slate-500"><Wind size={9} className="text-cyan-500/50" /> {d.windSpeed}</div>
-                                        {isSelected && <div className="w-1.5 h-1.5 bg-blue-500 rounded-full mt-3 shadow-[0_0_10px_rgba(59,130,246,0.8)]" />}
+                                    <button
+                                        key={d.date}
+                                        onClick={() => setActiveDayIdx(i)}
+                                        className={`relative flex flex-col items-center py-3 px-2 rounded-2xl border transition-all ${statusColors} ${isSelected ? 'ring-2 ring-blue-500 border-blue-400 bg-blue-500/10' : 'hover:border-white/25'}`}
+                                    >
+                                        <span className={`absolute top-2.5 right-2.5 w-2 h-2 rounded-full ${dotColor}`} />
+                                        <span className="text-[10px] font-black text-white uppercase tracking-wider">{d.label}</span>
+                                        <span className="text-[9px] font-mono text-slate-500 mb-1.5">{d.shortDate}</span>
+                                        <span className="text-2xl mb-1.5">{WMO_CODES[d.weatherCode]?.icon || '🌤️'}</span>
+                                        <div className="flex items-baseline gap-1 mb-1">
+                                            <span className="text-sm font-black text-white">{d.maxTemp.toFixed(0)}°</span>
+                                            <span className="text-[10px] font-bold text-slate-500">/{d.minTemp.toFixed(0)}°</span>
+                                        </div>
+                                        <div className="flex items-center gap-2 text-[9px] font-bold text-slate-400">
+                                            <span className="flex items-center gap-0.5 text-cyan-400/90"><Wind size={9} />{d.windSpeed.toFixed(0)}</span>
+                                            <span className="flex items-center gap-0.5 text-blue-400/90"><Droplets size={9} />{d.precipProb}%</span>
+                                        </div>
                                     </button>
                                 );
                             })}
                         </div>
-                        <div className="px-6 py-4 bg-black/40 border-t border-white/5 min-h-[60px]">
-                            <div className="flex items-center gap-3 mb-2"><AlertTriangle size={14} className="text-amber-500" /><span className="text-[10px] font-black text-amber-500 uppercase tracking-widest">Alertes — {activeDay?.label} {activeDay?.date.split('-').reverse().slice(0, 2).join('/')}</span></div>
-                            {alerts.length > 0 ? (
-                                <ul className="flex flex-wrap gap-x-6 gap-y-1">{alerts.map((a, i) => (<li key={i} className="text-[11px] font-bold text-slate-400 flex items-center gap-2"><span className="w-1 h-1 bg-red-500 rounded-full" /> {a}</li>))}</ul>
-                            ) : (<p className="text-[11px] font-bold text-emerald-500 tracking-wide">Aucune alerte critique — Conditions favorables</p>)}
-                        </div>
+
+                        {/* Selected Day Multi-Trade HSE Diagnostic Footer */}
+                        {activeDay && (
+                            <div className="px-6 py-3.5 bg-black/40 border-t border-white/5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-b-[1.75rem]">
+                                <div className="flex-1">
+                                    <div className="flex items-center gap-2 mb-1">
+                                        <AlertTriangle
+                                            size={13}
+                                            className={
+                                                activeDayEval.status === 'danger'
+                                                    ? 'text-rose-500'
+                                                    : activeDayEval.status === 'warning'
+                                                    ? 'text-amber-400'
+                                                    : 'text-emerald-400'
+                                            }
+                                        />
+                                        <span className="text-[10px] font-black text-white uppercase tracking-widest">
+                                            Diagnostic HSE ({HSE_MODE_LABELS[mode]}) — {activeDay.label} {activeDay.shortDate}
+                                        </span>
+                                        <span className="text-[10px] text-slate-500 font-mono">
+                                            (Vent {activeDay.windSpeed.toFixed(0)} km/h · Rafales {activeDay.windGusts.toFixed(0)} km/h · Pluie {activeDay.precipProb}% / {activeDay.precipSum.toFixed(1)} mm)
+                                        </span>
+                                    </div>
+                                    {activeDayEval.alerts.length > 0 ? (
+                                        <ul className="flex flex-wrap gap-x-5 gap-y-1">
+                                            {activeDayEval.alerts.map((a, idx) => (
+                                                <li key={idx} className="text-[11px] font-bold text-amber-200/90 flex items-center gap-1.5">
+                                                    <span className="w-1.5 h-1.5 bg-rose-500 rounded-full" /> {a}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    ) : (
+                                        <p className="text-[11px] font-bold text-emerald-400">
+                                            Aucune restriction météo — Conditions opérationnelles favorables pour {HSE_MODE_LABELS[mode].toLowerCase()}.
+                                        </p>
+                                    )}
+                                </div>
+
+                                {/* Quick 3-trade badges for the active day */}
+                                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                                    {(
+                                        [
+                                            ['Levage', evaluateHseWeather(activeDay, 'crane').status],
+                                            ['Soudage/Ext.', evaluateHseWeather(activeDay, 'welding').status],
+                                            ['Béton/Réf.', evaluateHseWeather(activeDay, 'concrete').status],
+                                        ] as [string, 'safe' | 'warning' | 'danger'][]
+                                    ).map(([lbl, st]) => (
+                                        <span
+                                            key={lbl}
+                                            className={`px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider border ${
+                                                st === 'danger'
+                                                    ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                                                    : st === 'warning'
+                                                    ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                                                    : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                                            }`}
+                                        >
+                                            {lbl}: {st === 'danger' ? 'CRITIQUE' : st === 'warning' ? 'VIGILANCE' : 'OK'}
+                                        </span>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
                     </>
                 ) : null}
             </div>
@@ -283,34 +1168,52 @@ const TaskCard: React.FC<{
     onToggleSelect: (id: number) => void;
     taskWeather: { icon: string; maxTemp: number; minTemp: number; windSpeed: number; precipProb: number; status: 'safe' | 'warning' | 'danger'; alerts: string[] } | null;
 }> = ({ task, isSelected, onToggleSelect, taskWeather }) => {
-    const lat = Number(task.Latitude); const lng = Number(task.Longitude);
-    const hasGps = !isNaN(lat) && !isNaN(lng) && lat !== 0 && lng !== 0;
-    const startDate = parseAnyDate(task['START DATE']);
-    const endDate = parseAnyDate(task['END DATE']);
-    const borderAcc = taskWeather?.status === 'danger' ? 'border-l-red-500/70' : taskWeather?.status === 'warning' ? 'border-l-amber-500/60' : 'border-l-transparent';
-    // resolve team field — data may use different column names
-    const teamVal = (task as any).EQUIPE || (task as any).TEAM || (task as any).team || (task as any).Equipe || '—';
+    const [showQrPreview, setShowQrPreview] = useState(false);
+    const lat = Number(task.Latitude);
+    const lng = Number(task.Longitude);
+    const hasGps = hasValidTaskGps(task);
+    const borderAcc =
+        taskWeather?.status === 'danger'
+            ? 'border-l-red-500/70'
+            : taskWeather?.status === 'warning'
+            ? 'border-l-amber-500/60'
+            : 'border-l-transparent';
+    const teamVal = resolveTaskTeamLabel(task);
+    const maintType = resolveMaintenanceType(task);
 
     return (
         <div className={`group relative flex flex-col bg-[#0a0f1a] hover:bg-[#0d1520] border border-white/[0.07] hover:border-white/15 rounded-2xl overflow-hidden transition-all duration-200 border-l-2 ${borderAcc}`}>
             <div className="px-4 pt-4 pb-0 flex items-start gap-2">
                 <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-1.5 mb-2 flex-wrap">
-                        <span className="px-2 py-0.5 bg-blue-500/10 border border-blue-500/20 text-blue-400 text-[8px] font-black uppercase tracking-widest rounded-full">{task.DISCIPLINE || '—'}</span>
-                        {task['Type de Maintenance'] && <span className="px-1.5 py-0.5 bg-purple-500/10 border border-purple-500/15 text-purple-400 text-[8px] font-bold rounded-full">{task['Type de Maintenance']}</span>}
-                        <span className="text-[8px] font-mono text-slate-700">OT {task.OT}</span>
+                        <span className="px-2 py-0.5 bg-blue-500/10 border border-blue-500/20 text-blue-400 text-[8px] font-black uppercase tracking-widest rounded-full">
+                            {task.DISCIPLINE || '—'}
+                        </span>
+                        {maintType && (
+                            <span className="px-1.5 py-0.5 bg-purple-500/10 border border-purple-500/15 text-purple-400 text-[8px] font-bold rounded-full">
+                                {maintType}
+                            </span>
+                        )}
+                        <span className="text-[8px] font-mono text-slate-500">OT {task.OT}</span>
                     </div>
                     <h3 className="text-[11px] font-black text-white leading-tight mb-1 line-clamp-2 uppercase">{task['GLOBAL TASKS']}</h3>
                     <p className="text-[9px] text-slate-500 font-medium truncate">{task['Nom Equipement']}</p>
                 </div>
-                <button onClick={(e) => { e.stopPropagation(); onToggleSelect(task.id); }} className={`shrink-0 transition-all mt-0.5 ${isSelected ? 'text-emerald-500 scale-110' : 'text-slate-800 hover:text-slate-500'}`}>{isSelected ? <CheckCircle2 size={20} /> : <Circle size={20} />}</button>
+                <button
+                    onClick={e => {
+                        e.stopPropagation();
+                        onToggleSelect(task.id);
+                    }}
+                    className={`shrink-0 transition-all mt-0.5 ${isSelected ? 'text-emerald-500 scale-110' : 'text-slate-700 hover:text-slate-400'}`}
+                >
+                    {isSelected ? <CheckCircle2 size={20} /> : <Circle size={20} />}
+                </button>
             </div>
 
-            {/* Key info: team + start + end */}
             <div className="px-4 py-2 grid grid-cols-3 gap-2 mt-2">
                 <div className="bg-white/[0.025] rounded-lg px-2.5 py-1.5 border border-white/[0.04]">
                     <p className="text-[7px] font-black text-slate-600 uppercase tracking-widest mb-0.5">É Q U I P E</p>
-                    <p className="text-[9px] font-bold text-slate-300 truncate">{teamVal}</p>
+                    <p className="text-[9px] font-bold text-slate-300 truncate" title={teamVal}>{teamVal}</p>
                 </div>
                 <div className="bg-white/[0.025] rounded-lg px-2.5 py-1.5 border border-white/[0.04]">
                     <p className="text-[7px] font-black text-slate-600 uppercase tracking-widest mb-0.5">D É B U T</p>
@@ -323,23 +1226,91 @@ const TaskCard: React.FC<{
             </div>
 
             {taskWeather && (
-                <div className={`px-4 py-2 flex items-center gap-3 border-t ${taskWeather.status === 'danger' ? 'border-red-500/20 bg-red-500/[0.06]' : taskWeather.status === 'warning' ? 'border-amber-500/20 bg-amber-500/[0.04]' : 'border-white/5 bg-white/[0.01]'}`}>
+                <div
+                    className={`px-4 py-2 flex items-center gap-3 border-t ${
+                        taskWeather.status === 'danger'
+                            ? 'border-red-500/20 bg-red-500/[0.06]'
+                            : taskWeather.status === 'warning'
+                            ? 'border-amber-500/20 bg-amber-500/[0.04]'
+                            : 'border-white/5 bg-white/[0.01]'
+                    }`}
+                >
                     <span className="text-base shrink-0">{taskWeather.icon}</span>
-                    <div className="flex items-center gap-2 flex-wrap text-[9px]"><span className="text-white font-black">{taskWeather.maxTemp.toFixed(0)}°<span className="text-slate-500 font-normal">/{taskWeather.minTemp.toFixed(0)}°</span></span><span className="flex items-center gap-0.5 text-cyan-400/80"><Wind size={8} />{taskWeather.windSpeed} km/h</span><span className="flex items-center gap-0.5 text-blue-400/80"><Droplets size={8} />{taskWeather.precipProb}%</span></div>
+                    <div className="flex items-center gap-2 flex-wrap text-[9px]">
+                        <span className="text-white font-black">
+                            {taskWeather.maxTemp.toFixed(0)}°<span className="text-slate-500 font-normal">/{taskWeather.minTemp.toFixed(0)}°</span>
+                        </span>
+                        <span className="flex items-center gap-0.5 text-cyan-400/80">
+                            <Wind size={8} />
+                            {taskWeather.windSpeed.toFixed(0)} km/h
+                        </span>
+                        <span className="flex items-center gap-0.5 text-blue-400/80">
+                            <Droplets size={8} />
+                            {taskWeather.precipProb}%
+                        </span>
+                    </div>
                 </div>
             )}
-            <div className="px-4 pb-4 pt-3 flex items-center gap-2">{hasGps ? (<><div className="flex items-center gap-1 flex-1 min-w-0"><MapPin size={8} className="text-emerald-600 shrink-0" /><span className="text-[8px] font-mono text-slate-700 truncate">{lat.toFixed(4)}, {lng.toFixed(4)}</span></div><a href={getMapsUrl(lat, lng)} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-black text-[9px] font-black rounded-lg transition-all"><Navigation size={10} /> GPS</a></>) : (<div className="flex items-center gap-1.5 text-slate-700 text-[9px]"><MapPin size={9} /> Pas de GPS</div>)}</div>
+
+            <div className="px-4 pb-4 pt-3 flex items-center gap-2">
+                {hasGps ? (
+                    <>
+                        <div className="flex items-center gap-1 flex-1 min-w-0">
+                            <MapPin size={10} className="text-emerald-500 shrink-0" />
+                            <span className="text-[9px] font-mono text-slate-400 truncate">
+                                {lat.toFixed(4)}, {lng.toFixed(4)}
+                            </span>
+                        </div>
+                        <button
+                            onClick={() => setShowQrPreview(v => !v)}
+                            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border border-white/10 transition-all"
+                            title="Afficher le QR Code Google Maps"
+                        >
+                            <QrCode size={12} />
+                        </button>
+                        <a
+                            href={getGoogleMapsUrl(lat, lng)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-1 px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-black text-[9px] font-black rounded-lg transition-all"
+                        >
+                            <Navigation size={10} /> GPS
+                        </a>
+                    </>
+                ) : (
+                    <div className="flex items-center gap-1.5 text-slate-600 text-[9px]">
+                        <MapPin size={9} /> Pas de GPS
+                    </div>
+                )}
+            </div>
+
+            {showQrPreview && hasGps && (
+                <div className="px-4 pb-4 pt-2 border-t border-white/5 bg-black/40 flex items-center gap-3">
+                    <div className="p-1.5 bg-white rounded-lg shrink-0">
+                        <QRCodeCanvas value={getGoogleMapsUrl(lat, lng)} size={72} marginSize={1} level="M" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                        <p className="text-[9px] font-black text-emerald-400 uppercase tracking-widest mb-0.5">Scan Accès Terrain</p>
+                        <p className="text-[9px] text-slate-400 leading-snug">Scannez avec un smartphone pour ouvrir l'itinéraire Google Maps vers cet équipement.</p>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
-export const LiveNavigationPage: React.FC<LiveNavigationPageProps> = ({ tasks, onBack }) => {
+export const LiveNavigationPage: React.FC<LiveNavigationPageProps> = ({ tasks, onBack, projectId, projectName }) => {
     const [searchTerm, setSearchTerm] = useState('');
     const [debouncedSearch, setDebouncedSearch] = useState('');
     const [selectedTaskIds, setSelectedTaskIds] = useState<number[]>([]);
     const [showFilters, setShowFilters] = useState(false);
+    const [showWithoutGps, setShowWithoutGps] = useState(false);
     const [siteWeather, setSiteWeather] = useState<SiteWeather | null>(null);
+    const [forecastDays, setForecastDays] = useState<number>(14);
+    const [wxMode, setWxMode] = useState<HseWeatherMode>('general');
+    const [isMapPickerOpen, setIsMapPickerOpen] = useState(false);
+    const [isExportingPdf, setIsExportingPdf] = useState(false);
 
     const [fDiscipline, setFDiscipline] = useState('');
     const [fFamille, setFFamille] = useState('');
@@ -347,228 +1318,395 @@ export const LiveNavigationPage: React.FC<LiveNavigationPageProps> = ({ tasks, o
     const [fStartDate, setFStartDate] = useState('');
     const [fEndDate, setFEndDate] = useState('');
 
-    useEffect(() => { const t = setTimeout(() => setDebouncedSearch(searchTerm), 250); return () => clearTimeout(t); }, [searchTerm]);
+    useEffect(() => {
+        const t = setTimeout(() => setDebouncedSearch(searchTerm), 250);
+        return () => clearTimeout(t);
+    }, [searchTerm]);
 
-    const locatableTasks = useMemo(() => tasks.filter(t => {
-        const lat = Number(t.Latitude); const lng = Number(t.Longitude);
-        return !isNaN(lat) && !isNaN(lng) && lat !== 0 && lng !== 0;
-    }), [tasks]);
+    const locatableTasks = useMemo(() => tasks.filter(hasValidTaskGps), [tasks]);
+    const taskSiteCoords = useMemo(
+        () => (locatableTasks.length ? { lat: Number(locatableTasks[0].Latitude), lng: Number(locatableTasks[0].Longitude) } : null),
+        [locatableTasks]
+    );
 
-    const siteCoords = useMemo(() => locatableTasks.length ? { lat: Number(locatableTasks[0].Latitude), lng: Number(locatableTasks[0].Longitude) } : null, [locatableTasks]);
-    const disciplines = useMemo(() => [...new Set(tasks.map(t => t.DISCIPLINE).filter(Boolean))].sort(), [tasks]);
-    const familles = useMemo(() => [...new Set(tasks.map(t => t.FAMILLE).filter(Boolean))].sort(), [tasks]);
-    const maintenanceTypes = useMemo(() => [...new Set(tasks.map(t => t['Type de Maintenance']).filter(Boolean))].sort(), [tasks]);
+    const [siteLocation, setSiteLocation] = useState<SiteLocation | null>(() =>
+        loadInitialSiteLocation(projectId, taskSiteCoords)
+    );
+
+    useEffect(() => {
+        const loaded = loadInitialSiteLocation(projectId, taskSiteCoords);
+        if (loaded && (!siteLocation || projectId)) {
+            setSiteLocation(loaded);
+        }
+    }, [projectId, taskSiteCoords?.lat, taskSiteCoords?.lng]);
+
+    useEffect(() => {
+        if (siteLocation?.source === 'tasks' && siteLocation.name.startsWith('Site Projet')) {
+            let cancelled = false;
+            reverseGeocodeRich(siteLocation.lat, siteLocation.lng).then(rev => {
+                if (!cancelled && rev) {
+                    setSiteLocation(prev =>
+                        prev && prev.source === 'tasks'
+                            ? {
+                                  ...prev,
+                                  name: rev.name,
+                                  addressLine: rev.addressLine,
+                                  region: rev.region,
+                                  country: rev.country,
+                                  category: rev.category,
+                              }
+                            : prev
+                    );
+                }
+            });
+            return () => {
+                cancelled = true;
+            };
+        }
+    }, [siteLocation?.lat, siteLocation?.lng, siteLocation?.source]);
+
+    const handleSelectLocation = useCallback(
+        (loc: SiteLocation) => {
+            setSiteLocation(loc);
+            persistSiteLocation(loc, projectId);
+        },
+        [projectId]
+    );
+
+    const baseTasks = useMemo(() => (showWithoutGps ? tasks : locatableTasks), [showWithoutGps, tasks, locatableTasks]);
+    const disciplines = useMemo(() => [...new Set(baseTasks.map(t => t.DISCIPLINE).filter(Boolean))].sort(), [baseTasks]);
+    const familles = useMemo(() => [...new Set(baseTasks.map(t => t.FAMILLE).filter(Boolean))].sort(), [baseTasks]);
+    const maintenanceTypes = useMemo(() => [...new Set(baseTasks.map(resolveMaintenanceType).filter(Boolean))].sort(), [baseTasks]);
 
     const filteredTasks = useMemo(() => {
         const s = debouncedSearch.toLowerCase().trim();
-        return tasks.filter(t => {
+        return baseTasks.filter(t => {
             if (fDiscipline && t.DISCIPLINE !== fDiscipline) return false;
             if (fFamille && t.FAMILLE !== fFamille) return false;
-            if (fMaintenance && t['Type de Maintenance'] !== fMaintenance) return false;
-            if (fStartDate) { const d = parseAnyDate(t['START DATE']); if (!d || toIsoDate(d) < fStartDate) return false; }
-            if (fEndDate) { const d = parseAnyDate(t['END DATE']); if (!d || toIsoDate(d) > fEndDate) return false; }
+            if (fMaintenance && resolveMaintenanceType(t) !== fMaintenance) return false;
+            if (fStartDate) {
+                const d = parseAnyDate(t['START DATE']);
+                if (!d || toIsoDate(d) < fStartDate) return false;
+            }
+            if (fEndDate) {
+                const d = parseAnyDate(t['END DATE']);
+                if (!d || toIsoDate(d) > fEndDate) return false;
+            }
             if (s) {
-                const n = String(t['GLOBAL TASKS'] || '').toLowerCase(); const e = String(t['Nom Equipement'] || '').toLowerCase();
-                const f = String(t.FAMILLE || '').toLowerCase(); const o = String(t.OT || '').toLowerCase();
+                const n = String(t['GLOBAL TASKS'] || '').toLowerCase();
+                const e = String(t['Nom Equipement'] || '').toLowerCase();
+                const f = String(t.FAMILLE || '').toLowerCase();
+                const o = String(t.OT || '').toLowerCase();
                 if (!n.includes(s) && !e.includes(s) && !f.includes(s) && !o.includes(s)) return false;
             }
             return true;
         });
-    }, [tasks, debouncedSearch, fDiscipline, fFamille, fMaintenance, fStartDate, fEndDate]);
+    }, [baseTasks, debouncedSearch, fDiscipline, fFamille, fMaintenance, fStartDate, fEndDate]);
 
     const activeFilters = [fDiscipline, fFamille, fMaintenance, fStartDate, fEndDate].filter(Boolean).length;
-    const clearFilters = () => { setFDiscipline(''); setFFamille(''); setFMaintenance(''); setFStartDate(''); setFEndDate(''); };
-    const toggleSelect = (id: number) => setSelectedTaskIds(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id]);
+    const clearFilters = () => {
+        setFDiscipline('');
+        setFFamille('');
+        setFMaintenance('');
+        setFStartDate('');
+        setFEndDate('');
+    };
+    const toggleSelect = (id: number) => setSelectedTaskIds(p => (p.includes(id) ? p.filter(x => x !== id) : [...p, id]));
 
-    const getTaskWeather = useCallback((task: SchedulingTaskData) => {
-        if (!siteWeather) return null;
-        const startD = parseAnyDate(task['START DATE']);
-        const dateKey = startD ? toIsoDate(startD) : null;
-        const day = dateKey ? siteWeather.forecast.find(d => d.date === dateKey) : siteWeather.forecast[0];
-        if (!day) return null;
-        return { icon: WMO[day.weatherCode]?.icon || '🌡️', maxTemp: day.maxTemp, minTemp: day.minTemp, windSpeed: day.windSpeed, precipProb: day.precipProb, status: day.status, alerts: day.alerts };
-    }, [siteWeather]);
+    const getTaskWeather = useCallback(
+        (task: SchedulingTaskData) => {
+            if (!siteWeather) return null;
+            const startD = parseAnyDate(task['START DATE']);
+            const dateKey = startD ? toIsoDate(startD) : null;
+            const day = dateKey ? siteWeather.forecast.find(d => d.date === dateKey) : siteWeather.forecast[0];
+            if (!day) return null;
+            const ev = evaluateHseWeather(day, wxMode);
+            return {
+                icon: WMO_CODES[day.weatherCode]?.icon || '🌡️',
+                maxTemp: day.maxTemp,
+                minTemp: day.minTemp,
+                windSpeed: day.windSpeed,
+                precipProb: day.precipProb,
+                status: ev.status,
+                alerts: ev.alerts,
+            };
+        },
+        [siteWeather, wxMode]
+    );
 
-    const handlePrintReport = useCallback(() => {
-        const sel = filteredTasks.filter(t => selectedTaskIds.includes(t.id));
-        if (!sel.length) { alert('Sélectionnez au moins une tâche pour générer le rapport.'); return; }
-        // Use hidden iframe to avoid popup blocker
-        const existingFrame = document.getElementById('nav-pdf-iframe');
-        if (existingFrame) existingFrame.remove();
-        const iframe = document.createElement('iframe');
-        iframe.id = 'nav-pdf-iframe';
-        iframe.style.cssText = 'position:fixed;top:-9999px;left:-9999px;width:1280px;height:900px;border:none;visibility:hidden;';
-        document.body.appendChild(iframe);
-        const iDoc = iframe.contentDocument || (iframe.contentWindow as any)?.document;
-        if (!iDoc) { iframe.remove(); return; }
-        const now = new Date();
-        const dateStr = now.toLocaleDateString('fr-FR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-        const timeStr = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-        const dangerCount = sel.filter(t => { const d = parseAnyDate(t['START DATE']); const k = d ? toIsoDate(d) : null; const day = k ? siteWeather?.forecast.find(f => f.date === k) : siteWeather?.forecast[0]; return day?.status === 'danger'; }).length;
-        const wxDaysHtml = (siteWeather?.forecast.slice(0, 7) || []).map((d, i) => {
-            const { status, alerts } = getWxStatus(d, 'general');
-            const sc = status === 'danger' ? '#ef4444' : status === 'warning' ? '#f59e0b' : '#10b981';
-            const sl = status === 'danger' ? '⛔ CRITIQUE' : status === 'warning' ? '⚠ VIGILANCE' : '✅ OPTIMAL';
-            return `<div style="background:${sc}0d;border:1.5px solid ${sc}30;border-top:3px solid ${sc};border-radius:14px;padding:16px 10px;text-align:center;">
-                <div style="font-size:9px;font-weight:900;color:#64748b;letter-spacing:2px;margin-bottom:8px;">${i === 0 ? '▶ AUJ.' : d.label}</div>
-                <div style="font-size:32px;margin-bottom:6px;">${WMO[d.weatherCode]?.icon || '🌡️'}</div>
-                <div style="font-size:18px;font-weight:900;color:#f8fafc;margin-bottom:4px;">${d.maxTemp.toFixed(0)}°<span style="font-size:12px;color:#475569;">/${d.minTemp.toFixed(0)}°</span></div>
-                <div style="font-size:8px;color:#94a3b8;margin-bottom:8px;">${WMO[d.weatherCode]?.label || ''}</div>
-                <div style="font-size:8px;font-weight:900;color:${sc};background:${sc}15;padding:3px 6px;border-radius:99px;margin-bottom:6px;">${sl}</div>
-                <div style="font-size:9px;color:#22d3ee;font-weight:700;">💨 ${d.windSpeed}km/h</div>
-                <div style="font-size:9px;color:#60a5fa;font-weight:700;">🌧 ${d.precipProb}%</div>
-                ${alerts.length ? `<div style="font-size:7px;color:${sc};margin-top:6px;font-weight:900;">${alerts[0]}</div>` : ''}
-            </div>`;
-        }).join('');
-        const taskCardsHtml = sel.map((t, idx) => {
-            const lat = Number(t.Latitude); const lng = Number(t.Longitude);
-            const hasGps = !isNaN(lat) && !isNaN(lng) && lat !== 0 && lng !== 0;
-            const startD = parseAnyDate(t['START DATE']); const dk = startD ? toIsoDate(startD) : null;
-            const day = dk ? siteWeather?.forecast.find(f => f.date === dk) : siteWeather?.forecast[0];
-            const tw = day ? getWxStatus(day, 'general') : null;
-            const rc = tw?.status === 'danger' ? '#ef4444' : tw?.status === 'warning' ? '#f59e0b' : '#10b981';
-            const dColors: Record<string, string> = { 'Mécanique': '#3b82f6', 'Électrique': '#f59e0b', 'Instrumentation': '#8b5cf6', 'Chaudronnerie': '#ef4444', 'Civil': '#06b6d4' };
-            const dc = dColors[t.DISCIPLINE || ''] || '#10b981';
-            return `<div style="display:flex;background:rgba(255,255,255,0.015);border:1px solid rgba(255,255,255,0.06);border-radius:14px;overflow:hidden;page-break-inside:avoid;margin-bottom:14px;min-height:200px;">
-                <div style="width:185px;flex-shrink:0;background:rgba(0,0,0,0.35);padding:16px;display:flex;flex-direction:column;border-right:1px solid rgba(255,255,255,0.05);">
-                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;">
-                        <div style="background:${dc}18;border:1px solid ${dc}30;border-radius:8px;padding:5px 8px;font-size:8px;font-weight:900;color:${dc};text-transform:uppercase;">${t.DISCIPLINE || 'N/A'}</div>
-                    </div>
-                    <div style="font-size:8px;font-weight:900;color:#475569;letter-spacing:2px;margin-bottom:3px;">OT ${t.OT || '—'}</div>
-                    <div style="font-size:10px;font-weight:900;color:#f1f5f9;text-transform:uppercase;line-height:1.3;margin-bottom:14px;flex:1;">${t['GLOBAL TASKS']}</div>
-                    ${hasGps ? `<div style="background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.15);border-radius:10px;padding:10px;text-align:center;">
-                        <img src="${getQRUrl(lat, lng)}" style="width:85px;height:85px;border-radius:6px;display:block;margin:0 auto 6px;background:#fff;"/>
-                        <div style="font-size:7px;font-weight:900;color:#10b981;letter-spacing:1px;">SCAN → MAPS</div>
-                        <div style="font-size:6px;color:#334155;margin-top:2px;">${lat.toFixed(4)}, ${lng.toFixed(4)}</div>
-                    </div>` : `<div style="background:rgba(255,255,255,0.02);border:1px solid rgba(255,255,255,0.05);border-radius:10px;padding:14px;text-align:center;"><div style="font-size:7px;color:#1e293b;text-transform:uppercase;">GPS non configuré</div></div>`}
-                </div>
-                <div style="flex:1;padding:16px;display:flex;flex-direction:column;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
-                        <div>
-                            <div style="font-size:7px;font-weight:900;color:#1e3a5f;letter-spacing:3px;text-transform:uppercase;">FICHE N°${String(idx + 1).padStart(3, '0')}</div>
-                            <div style="font-size:11px;font-weight:900;color:#f1f5f9;text-transform:uppercase;margin-top:2px;">${t['Nom Equipement'] || '—'}</div>
-                        </div>
-                        <div style="font-size:8px;font-weight:900;color:#fff;background:${dc};padding:4px 10px;border-radius:99px;">${t['Type de Maintenance'] || 'Standard'}</div>
-                    </div>
-                    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;flex:1;">
-                        ${[['Famille', t.FAMILLE || '—'], ['Zone', t.ZONE || '—'], ['Équipe', t.team || t.TEAM || '—'], ['Compagnie', t.COMPANY || 'Interne'], ['Début', fmtDate(t['START DATE'], true)], ['Fin', fmtDate(t['END DATE'], true)], ['Durée', t.DUREE ? t.DUREE + 'h' : '—'], ['Effectif', t.EFFECTIF ? t.EFFECTIF + ' p.' : '—'], ['H-H', t['Heures-Homme'] ? t['Heures-Homme'] + ' HH' : '—'], ['AVIS', t.AVIS || '—'], ['Statut', t.STATUS || 'En cours'], ['Priorité', t.PRIORITY || t['Priorité'] || '—']].map(([l, v]) => `
-                        <div style="background:rgba(255,255,255,0.02);border-radius:7px;padding:6px 8px;">
-                            <div style="font-size:6px;font-weight:900;color:#1e293b;text-transform:uppercase;letter-spacing:2px;margin-bottom:2px;">${l}</div>
-                            <div style="font-size:8px;font-weight:700;color:#94a3b8;">${v}</div>
-                        </div>`).join('')}
-                    </div>
-                    ${tw && tw.alerts.length ? `<div style="margin-top:8px;padding:6px 10px;background:${rc}12;border-left:3px solid ${rc};border-radius:0 7px 7px 0;">
-                        <div style="font-size:7px;font-weight:900;color:${rc};text-transform:uppercase;letter-spacing:1px;">⚠ ALERTE MÉTÉO</div>
-                        <div style="font-size:7px;font-weight:700;color:#94a3b8;margin-top:2px;">${tw.alerts.join(' · ')}</div>
-                    </div>` : ''}
-                    ${tw && day ? `<div style="margin-top:6px;display:flex;align-items:center;gap:8px;padding:5px 8px;background:${rc}0a;border:1px solid ${rc}20;border-radius:8px;">
-                        <span style="font-size:12px;">${WMO[day.weatherCode]?.icon || '🌡️'}</span>
-                        <span style="font-size:7px;font-weight:900;color:${rc};">${tw.status === 'danger' ? '⛔ CRITIQUE' : tw.status === 'warning' ? '⚠ VIGILANCE' : '✅ OPTIMAL'}</span>
-                        <span style="font-size:7px;color:#475569;">${day.maxTemp.toFixed(0)}°C · 💨${day.windSpeed}km/h · 🌧${day.precipProb}%</span>
-                    </div>` : ''}
-                </div>
-            </div>`;
-        }).join('');
-        iDoc.write(`<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><title>Navigation Terrain — PlanneX</title>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;900&family=JetBrains+Mono:wght@700&display=swap" rel="stylesheet">
-<style>
-@page{size:A3 landscape;margin:0}*{margin:0;padding:0;box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-body{font-family:'Inter',sans-serif;background:#020617;color:#f8fafc}
-.page{width:420mm;min-height:297mm;position:relative;overflow:hidden;page-break-after:always}
-</style></head><body>
-<div class="page" style="background:radial-gradient(ellipse at 70% 20%,#0d4429 0%,#051228 35%,#020617 70%);display:flex;flex-direction:column;">
-  <div style="position:absolute;inset:0;background-image:linear-gradient(rgba(16,185,129,0.04) 1px,transparent 1px),linear-gradient(90deg,rgba(16,185,129,0.04) 1px,transparent 1px);background-size:32px 32px;"></div>
-  <div style="position:absolute;inset:0;background:radial-gradient(ellipse at 20% 80%,rgba(59,130,246,0.08) 0%,transparent 60%);"></div>
-  <div style="padding:48px 72px 0;display:flex;justify-content:space-between;align-items:flex-start;position:relative;z-index:2;">
-    <div><div style="font-size:26px;font-weight:900;letter-spacing:-2px;color:#fff;">Planne<span style="color:#10b981;">X</span></div><div style="font-size:8px;font-weight:700;color:#1e3a5f;letter-spacing:4px;text-transform:uppercase;">Industrial Intelligence Platform</div></div>
-    <div style="background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.25);border-radius:99px;padding:8px 28px;font-size:8px;font-weight:900;color:#10b981;letter-spacing:4px;text-transform:uppercase;">🛰 Navigation Terrain</div>
-  </div>
-  <div style="padding:40px 72px;flex:1;display:flex;flex-direction:column;justify-content:center;position:relative;z-index:2;">
-    <div style="font-size:9px;font-weight:900;color:#10b981;letter-spacing:6px;text-transform:uppercase;margin-bottom:14px;display:flex;align-items:center;gap:10px;"><span style="display:block;width:20px;height:2px;background:#10b981;"></span>Rapport Opérationnel</div>
-    <div style="font-size:68px;font-weight:900;line-height:0.9;letter-spacing:-4px;color:#fff;margin-bottom:18px;">LIVE MAP<br><span style="color:#10b981;">&amp;</span> QR NAV</div>
-    <div style="font-size:14px;font-weight:500;color:#475569;max-width:480px;line-height:1.5;margin-bottom:44px;">Rapport de géolocalisation terrain, analyse météorologique et fiche d'accès GPS — Arrêt en cours</div>
-    <div style="display:flex;gap:18px;">
-      ${[
-                { icon: '📋', val: sel.length, lbl: 'Tâches Rapport', c: '#10b981' },
-                { icon: '🌡️', val: (siteWeather?.current.temp.toFixed(0) || '--') + '°', lbl: 'T° Site Actuelle', c: '#22d3ee' },
-                { icon: '💨', val: (siteWeather?.current.wind.toFixed(0) || '--'), lbl: 'Vent km/h', c: '#f59e0b' },
-                dangerCount > 0 ? { icon: '⛔', val: dangerCount, lbl: 'Tâches Critiques', c: '#ef4444' } : { icon: '✅', val: sel.length - 0, lbl: 'Conditions OK', c: '#10b981' },
-            ].map(s => `<div style="width:150px;background:rgba(255,255,255,0.02);border:1.5px solid rgba(255,255,255,0.07);border-radius:22px;padding:24px 18px;text-align:center;position:relative;overflow:hidden;">
-        <div style="position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,transparent,${s.c},transparent);"></div>
-        <div style="font-size:18px;margin-bottom:6px;">${s.icon}</div>
-        <div style="font-size:40px;font-weight:900;line-height:1;color:${s.c};margin-bottom:4px;">${s.val}</div>
-        <div style="font-size:7px;font-weight:900;color:#1e293b;text-transform:uppercase;letter-spacing:2px;">${s.lbl}</div>
-      </div>`).join('')}
-    </div>
-  </div>
-  <div style="padding:0 72px 48px;position:relative;z-index:2;display:flex;justify-content:space-between;align-items:flex-end;">
-    <div><div style="font-size:7px;font-weight:900;color:#1e3a5f;letter-spacing:3px;text-transform:uppercase;margin-bottom:4px;">Point GPS du Site</div>
-    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;font-weight:700;color:#1e40af;">${siteCoords ? `${siteCoords.lat.toFixed(6)}°N, ${siteCoords.lng.toFixed(6)}°E` : 'GPS non disponible'}</div></div>
-    <div style="font-size:8px;font-weight:700;color:#1e293b;text-align:right;line-height:1.8;">Généré le ${dateStr} à ${timeStr}<br>PlanneX · Rapport Terrain · Confidentiel</div>
-  </div>
-</div>
-<div class="page" style="background:#020617;">
-  <div style="padding:32px 56px 24px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid rgba(255,255,255,0.04);">
-    <div><div style="font-size:8px;font-weight:900;color:#10b981;letter-spacing:5px;text-transform:uppercase;display:flex;align-items:center;gap:8px;"><span style="display:block;width:14px;height:2px;background:linear-gradient(90deg,#10b981,#22d3ee);"></span>Intelligence Météo</div>
-    <div style="font-size:24px;font-weight:900;color:#fff;letter-spacing:-1px;margin-top:4px;">Prévisions 7 Jours — Analyse de Risque Opérationnel</div></div>
-    ${siteWeather ? `<div style="text-align:right;"><div style="font-size:7px;font-weight:900;color:#1e293b;letter-spacing:3px;text-transform:uppercase;margin-bottom:3px;">Conditions Actuelles</div><div style="font-size:14px;font-weight:900;color:#fff;">${WMO[siteWeather.current.weatherCode]?.icon || '🌡️'} ${siteWeather.current.label}</div></div>` : ''}
-  </div>
-  <div style="padding:28px 56px;display:flex;gap:44px;align-items:center;border-bottom:1px solid rgba(255,255,255,0.04);">
-    <div style="display:flex;align-items:center;gap:28px;">${siteWeather ? `<div style="font-size:64px;">${WMO[siteWeather.current.weatherCode]?.icon || '🌡️'}</div>
-      <div><div style="display:flex;align-items:baseline;gap:4px;"><span style="font-size:72px;font-weight:900;line-height:1;color:#fff;">${siteWeather.current.temp.toFixed(0)}</span><span style="font-size:28px;color:#334155;">°C</span></div>
-      <div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:2px;margin-top:4px;">${siteWeather.current.label}</div></div>` : '<div style="color:#334155;">Météo non disponible</div>'}</div>
-    <div style="width:1px;height:80px;background:rgba(255,255,255,0.05);"></div>
-    <div style="display:flex;flex-direction:column;gap:14px;">${siteWeather ? `
-      <div style="display:flex;align-items:center;gap:10px;"><span style="font-size:14px;width:28px;text-align:center;">💨</span><div><div style="font-size:16px;font-weight:900;color:#fff;">${siteWeather.current.wind.toFixed(0)}<span style="font-size:10px;color:#334155;"> km/h</span></div><div style="font-size:7px;font-weight:700;color:#334155;text-transform:uppercase;letter-spacing:2px;">Vitesse du Vent</div></div></div>
-      <div style="display:flex;align-items:center;gap:10px;"><span style="font-size:14px;width:28px;text-align:center;">🌧</span><div><div style="font-size:16px;font-weight:900;color:#fff;">${siteWeather.current.precipProb}<span style="font-size:10px;color:#334155;">%</span></div><div style="font-size:7px;font-weight:700;color:#334155;text-transform:uppercase;letter-spacing:2px;">Prob. de Pluie</div></div></div>` : ''}
-    </div>
-    <div style="margin-left:auto;background:rgba(255,255,255,0.02);border:1px solid rgba(255,255,255,0.05);border-radius:14px;padding:18px 24px;text-align:center;">
-      <div style="font-size:7px;font-weight:900;color:#334155;letter-spacing:3px;text-transform:uppercase;margin-bottom:6px;">Coordonnées GPS Site</div>
-      <div style="font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;color:#22d3ee;">${siteCoords ? `${siteCoords.lat.toFixed(5)}, ${siteCoords.lng.toFixed(5)}` : 'N/A'}</div>
-      <div style="font-size:7px;color:#1e293b;margin-top:4px;">Sync: ${siteWeather?.loadedAt || '--:--'}</div>
-    </div>
-  </div>
-  <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:9px;padding:18px 56px;">${wxDaysHtml}</div>
-  <div style="margin:0 56px;background:rgba(255,255,255,0.02);border:1px solid rgba(255,255,255,0.05);border-radius:14px;padding:16px 24px;display:flex;gap:36px;">
-    ${[['#10b981', 'OPTIMAL — Conditions opérationnelles favorables. Tous travaux autorisés.'], ['#f59e0b', 'VIGILANCE — Vents > 30 km/h ou pluie > 70%. Levage et travaux en hauteur à surveiller.'], ['#ef4444', 'CRITIQUE — Levage interdit si vent > 50 km/h. Bétonnage risqué si T° hors limites.']].map(([c, txt]) => `<div style="display:flex;align-items:center;gap:10px;"><div style="width:9px;height:9px;border-radius:50%;background:${c};flex-shrink:0;"></div><div style="font-size:8px;font-weight:700;color:#64748b;">${txt}</div></div>`).join('')}
-  </div>
-</div>
-<div class="page" style="background:#020617;height:auto;overflow:visible;">
-  <div style="padding:24px 44px 18px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid rgba(255,255,255,0.04);">
-    <div><div style="font-size:8px;font-weight:900;color:#22d3ee;letter-spacing:5px;text-transform:uppercase;">🛰 Catalogue de Navigation</div>
-    <div style="font-size:20px;font-weight:900;color:#fff;margin-top:2px;">Fiches Terrain — Accès GPS &amp; QR Code</div></div>
-    <div style="background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.2);border-radius:99px;padding:6px 18px;font-size:9px;font-weight:900;color:#10b981;">${sel.length} tâche${sel.length > 1 ? 's' : ''}</div>
-  </div>
-  <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:14px 44px 20px;">${taskCardsHtml}</div>
-  <div style="padding:10px 44px;border-top:1px solid rgba(255,255,255,0.04);display:flex;justify-content:space-between;font-size:7px;font-weight:700;color:#0f172a;">
-    <span>PlanneX · Navigation Terrain · ${dateStr} ${timeStr}</span>
-    <span style="color:#10b981;">🛰 Rapport généré par le moteur de géolocalisation PlanneX</span>
-    <span>Confidentiel — Usage Interne</span>
-  </div>
-</div>
-</body></html>`);
-        iDoc.close();
-        // Give fonts/images time to load then print
-        setTimeout(() => {
-            try {
-                iframe.contentWindow?.focus();
-                iframe.contentWindow?.print();
-            } catch (e) {
-                console.error('Print failed', e);
-            }
-            // Remove iframe after print dialog closes
-            setTimeout(() => iframe.remove(), 3000);
-        }, 900);
-    }, [filteredTasks, selectedTaskIds, siteWeather, siteCoords]);
+    const selectedVisibleTasks = useMemo(() => {
+        const idSet = new Set(selectedTaskIds);
+        return filteredTasks.filter(t => idSet.has(t.id));
+    }, [filteredTasks, selectedTaskIds]);
+
+    const handleExportDossierSiteOnly = useCallback(async () => {
+        if (!siteWeather || !siteLocation || isExportingPdf) return;
+        setIsExportingPdf(true);
+        try {
+            await generateExecutiveLiveMapReportPDF({
+                siteWeather,
+                siteLocation,
+                forecastDays,
+                mode: wxMode,
+                selectedTasks: [],
+                projectName,
+                includeTasks: false,
+            });
+        } finally {
+            setIsExportingPdf(false);
+        }
+    }, [siteWeather, siteLocation, forecastDays, wxMode, projectName, isExportingPdf]);
+
+    const handleExportCombinedReport = useCallback(async () => {
+        if (selectedVisibleTasks.length === 0 || isExportingPdf) return;
+        setIsExportingPdf(true);
+        try {
+            await generateExecutiveLiveMapReportPDF({
+                siteWeather,
+                siteLocation,
+                forecastDays,
+                mode: wxMode,
+                selectedTasks: selectedVisibleTasks,
+                projectName,
+                includeTasks: true,
+            });
+        } finally {
+            setIsExportingPdf(false);
+        }
+    }, [siteWeather, siteLocation, forecastDays, wxMode, selectedVisibleTasks, projectName, isExportingPdf]);
 
     return (
-        <div className="flex flex-col h-full bg-[#050810] text-slate-200 overflow-hidden" style={{ fontFamily: 'Inter, sans-serif' }}>
-            <style>{`.lnp-scroll::-webkit-scrollbar{width:3px}.lnp-scroll::-webkit-scrollbar-track{background:transparent}.lnp-scroll::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.05);border-radius:10px}.no-scrollbar::-webkit-scrollbar{display:none}.no-scrollbar{-ms-overflow-style:none;scrollbar-width:none}.sel-input{background:#050810;border:1px solid rgba(255,255,255,0.08);color:#e2e8f0;border-radius:8px;padding:5px 8px;font-size:10px;font-weight:600;width:100%;outline:none;appearance:none}.date-input{background:#050810;border:1px solid rgba(255,255,255,0.08);color:#94a3b8;border-radius:8px;padding:5px 8px;font-size:10px;width:100%;outline:none;color-scheme:dark}`}</style>
-            <div className="px-5 py-4 bg-black border-b border-white/5 flex items-center justify-between shrink-0"><div className="flex items-center gap-3"><div className="w-10 h-10 bg-emerald-500/10 rounded-xl flex items-center justify-center border border-emerald-500/20"><Compass className="w-5 h-5 text-emerald-400" /></div><div><h1 className="text-sm font-black text-white uppercase tracking-tighter">Live Map & QR Navigation</h1><p className="text-[9px] text-slate-600 font-bold uppercase tracking-widest">{filteredTasks.length} tâches filtrées</p></div></div><div className="flex items-center gap-2"><button onClick={onBack} className="px-4 py-2 text-[9px] font-black text-slate-500 uppercase tracking-widest hover:text-white transition-all">Quitter</button><button onClick={handlePrintReport} className="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-black font-black rounded-xl uppercase tracking-widest text-[9px] flex items-center gap-2 transition-all shadow-lg shadow-emerald-900/40"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="12" y1="11" x2="12" y2="17" /><line x1="9" y1="14" x2="15" y2="14" /></svg> Exporter PDF ({selectedTaskIds.length})</button></div></div>
-            <WeatherDashboard siteCoords={siteCoords} onWeatherLoaded={setSiteWeather} />
-            <div className="px-5 py-2 flex items-center gap-3 shrink-0 flex-wrap"><div className="relative flex-1 min-w-[300px]"><Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-600" size={12} /><input type="text" placeholder="Rechercher..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} className="w-full bg-white/[0.03] border border-white/8 rounded-xl pl-8 pr-4 py-2 text-[11px] text-white focus:outline-none" /></div><button onClick={() => setShowFilters(!showFilters)} className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-[9px] font-black uppercase tracking-widest border transition-all ${showFilters ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400' : 'border-white/8 text-slate-500 bg-white/[0.02]'}`}><Filter size={11} /> Filtres</button><button onClick={() => setSelectedTaskIds(s => s.length === filteredTasks.length ? [] : filteredTasks.map(t => t.id))} className="text-[9px] font-black text-emerald-600 uppercase tracking-widest px-2">Tout choisir</button></div>
-            {showFilters && (<div className="px-5 py-3 flex flex-wrap gap-4 border-b border-white/5 bg-black/40"><div className="w-40"><label className="text-[8px] text-slate-600 font-black uppercase mb-1 block">Discipline</label><select value={fDiscipline} onChange={e => setFDiscipline(e.target.value)} className="sel-input"><option value="">Toutes</option>{disciplines.map(d => <option key={d} value={d}>{d}</option>)}</select></div><div className="w-40"><label className="text-[8px] text-slate-600 font-black uppercase mb-1 block">Maintenance</label><select value={fMaintenance} onChange={e => setFMaintenance(e.target.value)} className="sel-input"><option value="">Tous</option>{maintenanceTypes.map(m => <option key={m} value={m}>{m}</option>)}</select></div><div className="w-32"><label className="text-[8px] text-slate-600 font-black uppercase mb-1 block">Début ≥</label><input type="date" value={fStartDate} onChange={e => setFStartDate(e.target.value)} className="date-input" /></div><div className="w-32"><label className="text-[8px] text-slate-600 font-black uppercase mb-1 block">Fin ≤</label><input type="date" value={fEndDate} onChange={e => setFEndDate(e.target.value)} className="date-input" /></div></div>)}
-            <div className="flex-1 overflow-y-auto lnp-scroll px-5 py-4"><div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">{filteredTasks.map(task => (<TaskCard key={task.id} task={task} isSelected={selectedTaskIds.includes(task.id)} onToggleSelect={toggleSelect} taskWeather={getTaskWeather(task)} />))}</div></div>
+        <div className="flex flex-col h-full bg-[#050810] text-slate-200 overflow-y-auto lnp-scroll" style={{ fontFamily: 'Inter, sans-serif' }}>
+            <style>{`.lnp-scroll::-webkit-scrollbar{width:5px}.lnp-scroll::-webkit-scrollbar-track{background:transparent}.lnp-scroll::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.08);border-radius:10px}.sel-input{background:#050810;border:1px solid rgba(255,255,255,0.08);color:#e2e8f0;border-radius:8px;padding:5px 8px;font-size:10px;font-weight:600;width:100%;outline:none;appearance:none}.date-input{background:#050810;border:1px solid rgba(255,255,255,0.08);color:#94a3b8;border-radius:8px;padding:5px 8px;font-size:10px;width:100%;outline:none;color-scheme:dark}`}</style>
+
+            {/* Hidden local QR code canvases for Site + Selected GPS Tasks (instant offline PDF embedding) */}
+            <div className="hidden" aria-hidden="true">
+                {siteLocation && (
+                    <QRCodeCanvas
+                        id="planex-site-qr-canvas"
+                        value={getGoogleMapsUrl(siteLocation.lat, siteLocation.lng)}
+                        size={240}
+                        marginSize={1}
+                        level="M"
+                    />
+                )}
+                {selectedVisibleTasks.filter(hasValidTaskGps).map(t => (
+                    <QRCodeCanvas
+                        key={t.id}
+                        id={`planex-qr-canvas-${t.id}`}
+                        value={getGoogleMapsUrl(Number(t.Latitude), Number(t.Longitude))}
+                        size={200}
+                        marginSize={1}
+                        level="M"
+                    />
+                ))}
+            </div>
+
+            {/* Top Navigation Bar */}
+            <div className="px-5 py-4 bg-black border-b border-white/5 flex flex-wrap items-center justify-between gap-3 shrink-0 sticky top-0 z-40">
+                <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 bg-emerald-500/10 rounded-xl flex items-center justify-center border border-emerald-500/20">
+                        <Compass className="w-5 h-5 text-emerald-400" />
+                    </div>
+                    <div>
+                        <h1 className="text-sm font-black text-white uppercase tracking-tighter">Live Map, Météo 14J & QR Navigation</h1>
+                        <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest">
+                            {siteLocation ? `${siteLocation.name} · ` : ''}
+                            {locatableTasks.length} tâche{locatableTasks.length > 1 ? 's' : ''} géolocalisée{locatableTasks.length > 1 ? 's' : ''}
+                            {showWithoutGps ? ` · ${filteredTasks.length} affichées` : ''}
+                        </p>
+                    </div>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                        onClick={onBack}
+                        className="px-4 py-2 text-[9px] font-black text-slate-400 uppercase tracking-widest hover:text-white transition-all"
+                    >
+                        Quitter
+                    </button>
+
+                    <button
+                        onClick={handleExportDossierSiteOnly}
+                        disabled={!siteWeather || !siteLocation || isExportingPdf}
+                        className="px-4 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-35 disabled:cursor-not-allowed text-white font-black rounded-xl uppercase tracking-widest text-[9px] flex items-center gap-2 transition-all shadow-lg shadow-blue-900/30"
+                        title="Télécharger le Dossier Complet : Cartes Satellite & Plan + Courbes Météo + Matrice HSE 14 Jours (PDF)"
+                    >
+                        {isExportingPdf ? <RefreshCw size={12} className="animate-spin" /> : <FileText size={12} />}
+                        {isExportingPdf ? 'Génération Cartes & PDF...' : `Rapport Cartes & Météo ${forecastDays}J (PDF)`}
+                    </button>
+
+                    <button
+                        onClick={handleExportCombinedReport}
+                        disabled={selectedVisibleTasks.length === 0 || isExportingPdf}
+                        className="px-4 py-2.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-35 disabled:cursor-not-allowed text-black font-black rounded-xl uppercase tracking-widest text-[9px] flex items-center gap-2 transition-all shadow-lg shadow-emerald-900/40"
+                        title="Télécharger le Dossier Complet + Plan de Masse des Tâches + Fiches Terrain QR Code"
+                    >
+                        <QrCode size={12} /> Dossier + Fiches QR ({selectedVisibleTasks.length})
+                    </button>
+                </div>
+            </div>
+
+            {/* Flexible 14-Day Weather Dashboard */}
+            <WeatherDashboard
+                activeLocation={siteLocation}
+                onSelectLocation={handleSelectLocation}
+                onOpenMapPicker={() => setIsMapPickerOpen(true)}
+                forecastDays={forecastDays}
+                onChangeForecastDays={setForecastDays}
+                mode={wxMode}
+                onChangeMode={setWxMode}
+                onWeatherLoaded={setSiteWeather}
+                onExportWeatherPdf={handleExportDossierSiteOnly}
+                isExportingPdf={isExportingPdf}
+            />
+
+            {/* Task Search & Filters Bar */}
+            <div className="px-5 py-2 flex items-center gap-3 shrink-0 flex-wrap">
+                <div className="relative flex-1 min-w-[260px]">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-600" size={12} />
+                    <input
+                        type="text"
+                        placeholder="Rechercher une tâche géolocalisée..."
+                        value={searchTerm}
+                        onChange={e => setSearchTerm(e.target.value)}
+                        className="w-full bg-white/[0.03] border border-white/8 rounded-xl pl-8 pr-4 py-2 text-[11px] text-white focus:outline-none"
+                    />
+                </div>
+                {tasks.length > locatableTasks.length && (
+                    <button
+                        onClick={() => setShowWithoutGps(v => !v)}
+                        className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-[9px] font-black uppercase tracking-widest border transition-all ${
+                            showWithoutGps
+                                ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                                : 'border-emerald-500/20 text-emerald-400 bg-emerald-500/5 hover:bg-emerald-500/10'
+                        }`}
+                    >
+                        <MapPin size={11} />
+                        {showWithoutGps ? `Toutes (${tasks.length})` : `GPS uniquement (${locatableTasks.length})`}
+                    </button>
+                )}
+                <button
+                    onClick={() => setShowFilters(!showFilters)}
+                    className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-[9px] font-black uppercase tracking-widest border transition-all ${
+                        showFilters ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400' : 'border-white/8 text-slate-500 bg-white/[0.02]'
+                    }`}
+                >
+                    <Filter size={11} /> Filtres{activeFilters > 0 ? ` (${activeFilters})` : ''}
+                </button>
+                {filteredTasks.length > 0 && (
+                    <button
+                        onClick={() =>
+                            setSelectedTaskIds(
+                                selectedVisibleTasks.length === filteredTasks.length ? [] : filteredTasks.map(t => t.id)
+                            )
+                        }
+                        className="text-[9px] font-black text-emerald-500 hover:text-emerald-400 uppercase tracking-widest px-2"
+                    >
+                        {selectedVisibleTasks.length === filteredTasks.length ? 'Tout désélectionner' : 'Tout choisir'}
+                    </button>
+                )}
+            </div>
+
+            {showFilters && (
+                <div className="px-5 py-3 flex flex-wrap items-end gap-4 border-b border-white/5 bg-black/40">
+                    <div className="w-40">
+                        <label className="text-[8px] text-slate-600 font-black uppercase mb-1 block">Discipline</label>
+                        <select value={fDiscipline} onChange={e => setFDiscipline(e.target.value)} className="sel-input">
+                            <option value="">Toutes</option>
+                            {disciplines.map(d => (
+                                <option key={d} value={d}>{d}</option>
+                            ))}
+                        </select>
+                    </div>
+                    <div className="w-40">
+                        <label className="text-[8px] text-slate-600 font-black uppercase mb-1 block">Famille</label>
+                        <select value={fFamille} onChange={e => setFFamille(e.target.value)} className="sel-input">
+                            <option value="">Toutes</option>
+                            {familles.map(f => (
+                                <option key={f} value={f}>{f}</option>
+                            ))}
+                        </select>
+                    </div>
+                    <div className="w-40">
+                        <label className="text-[8px] text-slate-600 font-black uppercase mb-1 block">Maintenance</label>
+                        <select value={fMaintenance} onChange={e => setFMaintenance(e.target.value)} className="sel-input">
+                            <option value="">Tous</option>
+                            {maintenanceTypes.map(m => (
+                                <option key={m} value={m}>{m}</option>
+                            ))}
+                        </select>
+                    </div>
+                    <div className="w-32">
+                        <label className="text-[8px] text-slate-600 font-black uppercase mb-1 block">Début ≥</label>
+                        <input type="date" value={fStartDate} onChange={e => setFStartDate(e.target.value)} className="date-input" />
+                    </div>
+                    <div className="w-32">
+                        <label className="text-[8px] text-slate-600 font-black uppercase mb-1 block">Fin ≤</label>
+                        <input type="date" value={fEndDate} onChange={e => setFEndDate(e.target.value)} className="date-input" />
+                    </div>
+                    {activeFilters > 0 && (
+                        <button
+                            onClick={clearFilters}
+                            className="px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest text-rose-400 hover:bg-rose-500/10 border border-rose-500/20 transition-all"
+                        >
+                            Réinitialiser
+                        </button>
+                    )}
+                </div>
+            )}
+
+            {/* Task Cards Grid */}
+            <div className="flex-1 px-5 py-4">
+                {locatableTasks.length === 0 && !showWithoutGps ? (
+                    <div className="flex flex-col items-center justify-center py-14 px-6 text-center bg-[#0a0f1a] border border-white/[0.06] rounded-[2rem] max-w-2xl mx-auto my-4">
+                        <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mb-4 text-emerald-400">
+                            <MapPin size={24} />
+                        </div>
+                        <h3 className="text-xs font-black text-white uppercase tracking-widest mb-2">Aucune tâche géolocalisée</h3>
+                        <p className="text-xs text-slate-400 max-w-md leading-relaxed mb-5">
+                            Vous pouvez exporter le <span className="text-blue-400 font-bold">Rapport Cartes &amp; Météo {forecastDays}J (PDF)</span> ci-dessus (avec cartes Satellite &amp; Plan du lieu choisi, graphiques météo et matrice HSE). Pour ajouter aussi des fiches QR Code par tâche, renseignez <span className="text-slate-200 font-semibold">Latitude</span> et <span className="text-slate-200 font-semibold">Longitude</span> dans vos tâches.
+                        </p>
+                        {tasks.length > 0 && (
+                            <button
+                                onClick={() => setShowWithoutGps(true)}
+                                className="px-5 py-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-slate-300 hover:text-white text-[10px] font-black uppercase tracking-widest transition-all"
+                            >
+                                Afficher les {tasks.length} tâches avec Météo Prévue (sans GPS)
+                            </button>
+                        )}
+                    </div>
+                ) : filteredTasks.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center py-16 text-center text-slate-500">
+                        <Search size={24} className="mb-3 opacity-40" />
+                        <p className="text-xs font-black uppercase tracking-widest">Aucune tâche ne correspond aux filtres</p>
+                    </div>
+                ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                        {filteredTasks.map(task => (
+                            <TaskCard
+                                key={task.id}
+                                task={task}
+                                isSelected={selectedTaskIds.includes(task.id)}
+                                onToggleSelect={toggleSelect}
+                                taskWeather={getTaskWeather(task)}
+                            />
+                        ))}
+                    </div>
+                )}
+            </div>
+
+            {/* Interactive Map Picker Modal */}
+            {isMapPickerOpen && (
+                <InteractiveMapPickerModal
+                    initialLocation={siteLocation}
+                    onSelect={loc => {
+                        handleSelectLocation(loc);
+                        setIsMapPickerOpen(false);
+                    }}
+                    onClose={() => setIsMapPickerOpen(false)}
+                />
+            )}
         </div>
     );
 };

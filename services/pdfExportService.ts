@@ -804,7 +804,7 @@ export const exportToPDF = async (
     selectedPages: ReportPages,
     timelineIntervalHours: number = 2
 ): Promise<jsPDF> => {
-    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true });
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
     const margin = 20;

@@ -22,13 +22,13 @@ const formatDateModal = (date: Date | null) => {
 }
 
 const CriticalPathModal: React.FC<CriticalPathModalProps> = ({ isOpen, onClose, tasks }) => {
-  if (!isOpen) return null;
-
   const { sortedTasks, totalDurationSum } = useMemo(() => {
-    const sorted = [...tasks].sort((a, b) => (a['START DATE']?.getTime() || 0) - (b['START DATE']?.getTime() || 0));
+    const sorted = [...(tasks || [])].sort((a, b) => (a['START DATE']?.getTime() || 0) - (b['START DATE']?.getTime() || 0));
     const sum = sorted.reduce((acc, task) => acc + task.DUREE, 0);
     return { sortedTasks: sorted, totalDurationSum: sum };
   }, [tasks]);
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 bg-black bg-opacity-75 flex justify-center items-center z-[70] p-4" onClick={onClose}>
@@ -592,31 +592,33 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({ tasks, shutd
 
   return (
     <div className="min-h-screen bg-[#06080C] p-4 sm:p-6 lg:p-8">
-      {/* -------------------- ACTIONS HAUT DU DASHBOARD -------------------- */}
-      <div className="mb-8 flex flex-wrap items-center justify-end gap-4 relative z-50">
-        {dataHealth && dataHealth.status !== 'clean' && (
-          <button
-            onClick={() => setIsDataHealthModalOpen(true)}
-            className="group relative bg-white/[0.03] hover:bg-white/10 text-slate-400 hover:text-red-400 font-black py-3 px-6 rounded-xl border border-white/5 transition-all overflow-hidden text-[10px] uppercase tracking-widest whitespace-nowrap"
-          >
-            <div className="absolute inset-0 bg-red-500/5 opacity-0 group-hover:opacity-100 transition-opacity"></div>
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-red-500/50 animate-ping"></span>
-              <span>Santé Données ({dataHealth.score}%)</span>
-            </div>
-          </button>
-        )}
-        <ReportExportMenu
-          accent="blue"
-          onExportPDF={() => exportDashboardReportPDF(tasks, shutdownParams, { projectName })}
-          onExportPPT={() => exportDashboardReportPPT(tasks, shutdownParams, { projectName })}
-          onExportGlobalPDF={onExportGlobalPDF}
-          onExportGlobalPPT={onExportGlobalPPT}
-        />
-      </div>
-
-      {/* -------------------- KPIS PRINCIPAUX -------------------- */}
-      <AdvancedKPIs tasks={tasks} shutdownParams={shutdownParams} />
+      {/* -------------------- KPIS PRINCIPAUX (AVEC ACTIONS INTÉGRÉES DANS L'EN-TÊTE) -------------------- */}
+      <AdvancedKPIs
+        tasks={tasks}
+        shutdownParams={shutdownParams}
+        headerRight={
+          <>
+            {dataHealth && dataHealth.status !== 'clean' && (
+              <button
+                onClick={() => setIsDataHealthModalOpen(true)}
+                className="group relative bg-white/[0.04] hover:bg-white/10 text-slate-300 hover:text-red-400 font-black py-2 px-4 rounded-xl border border-white/10 transition-all overflow-hidden text-[10px] uppercase tracking-widest whitespace-nowrap"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-red-500 animate-ping"></span>
+                  <span>Santé Données ({dataHealth.score}%)</span>
+                </div>
+              </button>
+            )}
+            <ReportExportMenu
+              accent="blue"
+              onExportPDF={() => exportDashboardReportPDF(tasks, shutdownParams, { projectName })}
+              onExportPPT={() => exportDashboardReportPPT(tasks, shutdownParams, { projectName })}
+              onExportGlobalPDF={onExportGlobalPDF}
+              onExportGlobalPPT={onExportGlobalPPT}
+            />
+          </>
+        }
+      />
 
       <CriticalPathModal
         isOpen={isCriticalPathModalOpen}

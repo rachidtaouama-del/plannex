@@ -2,6 +2,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { CalculationResults, ScheduledTask, AppParameters } from '../types';
+import { drawProfessionalCoverPage } from './pdfCoverPageService';
 
 interface ExportOptions {
     showChronology: boolean;
@@ -62,198 +63,97 @@ const formatNullableDate = (date: Date | null): string => {
 
 // --- DRAWING HELPERS ---
 
-// ── CINEMATIC COVER PAGE ──────────────────────────────────────────────────────
+// ── UNIFIED PDR AGGREGATOR FOR EXPORTED TASKS ───────────────────────────────
+const collectPdrStatsForTasks = (exportedTasks: ScheduledTask[], results: CalculationResults) => {
+    const globalPdr: any[] = (results as any).pdrItems || [];
+    const uniqueMap = new Map<string, { ready: boolean }>();
+    let tasksWithPdr = 0;
+
+    exportedTasks.forEach(t => {
+        const ot = String(t.ot || (t as any).OT || '').trim();
+        const fromTask = Array.isArray(t.pdrItems) ? t.pdrItems : [];
+        const fromGlobal =
+            globalPdr.length > 0 && ot && ot !== '0' && ot !== 'null'
+                ? globalPdr.filter(p => String(p.OT ?? '').trim() === ot)
+                : [];
+        const combined = [...fromTask, ...fromGlobal];
+        const prepRaw = t.preparatifs;
+        const hasPrepText = !!prepRaw && String(prepRaw).trim() !== '' && String(prepRaw).trim() !== '0';
+
+        if (combined.length > 0 || hasPrepText) {
+            tasksWithPdr++;
+        }
+        combined.forEach(item => {
+            const desig = String(item.sparePart || item.description || '').trim().toLowerCase();
+            const key = item.id || `${String(item.OT || ot).trim()}::${desig}`;
+            const ready =
+                item.readiness === 1 ||
+                String(item.statut || '').toLowerCase() === 'disponible' ||
+                item.statut === 1;
+            if (!uniqueMap.has(key)) {
+                uniqueMap.set(key, { ready });
+            } else if (ready) {
+                uniqueMap.set(key, { ready: true });
+            }
+        });
+    });
+
+    const list = Array.from(uniqueMap.values());
+    return {
+        totalPDR: list.length,
+        readyPDR: list.filter(x => x.ready).length,
+        tasksWithPDR: tasksWithPdr,
+    };
+};
+
+// ── CORPORATE COVER PAGE (ALIGNED WITH READINESS / TABLEAU DE BORD / GANTT) ──
 const drawFamilyPlanningCoverPage = (
     doc: jsPDF,
+    exportedTasks: ScheduledTask[],
     results: CalculationResults,
     parameters: AppParameters,
     title: string,
     filter?: { start: Date; end: Date } | null
 ) => {
-    const W = doc.internal.pageSize.getWidth();
-    const H = doc.internal.pageSize.getHeight();
-
-    const DARK: [number, number, number] = [8, 12, 24];
-    const PANEL: [number, number, number] = [12, 18, 35];
-    const EMER: [number, number, number] = [16, 185, 129];
-    const BLUE: [number, number, number] = [59, 130, 246];
-    const PURP: [number, number, number] = [168, 85, 247];
-    const ORANG: [number, number, number] = [249, 115, 22];
-    const RED: [number, number, number] = [239, 68, 68];
-    const TWHT: [number, number, number] = [248, 250, 252];
-    const TMUT: [number, number, number] = [148, 163, 184];
-    const TSUB: [number, number, number] = [100, 116, 139];
-
-    // 1. Dark canvas
-    doc.setFillColor(...DARK);
-    doc.rect(0, 0, W, H, 'F');
-
-    // 2. Diagonal stripe texture
-    doc.setDrawColor(...EMER);
-    doc.setLineWidth(0.25);
-    for (let i = 0; i <= 14; i++) {
-        const x0 = W * 0.55 + i * 13;
-        doc.setGState(new (doc as any).GState({ opacity: 0.04 + i * 0.004 }));
-        doc.line(x0, 0, x0 + H, H);
-    }
-    doc.setGState(new (doc as any).GState({ opacity: 1 }));
-
-    // 3. Left accent panel
-    const pW = 18;
-    doc.setFillColor(...PANEL);
-    doc.rect(0, 0, pW, H, 'F');
-    const aW = 3;
-    doc.setFillColor(...EMER); doc.rect(pW - aW, 0, aW, H * 0.40, 'F');
-    doc.setFillColor(...BLUE); doc.rect(pW - aW, H * 0.40, aW, H * 0.25, 'F');
-    doc.setFillColor(...PURP); doc.rect(pW - aW, H * 0.65, aW, H * 0.20, 'F');
-    doc.setFillColor(...ORANG); doc.rect(pW - aW, H * 0.85, aW, H * 0.15, 'F');
-
-    // 4. Top bar
-    const tbH = 22;
-    doc.setFillColor(...PANEL);
-    doc.rect(pW, 0, W - pW, tbH, 'F');
-    doc.setFillColor(...EMER); doc.rect(pW, 0, (W - pW) * 0.55, 2, 'F');
-    doc.setFillColor(...BLUE); doc.rect(pW + (W - pW) * 0.55, 0, (W - pW) * 0.45, 2, 'F');
-
-    const lX = pW + 12, lY = tbH / 2;
-    doc.setFillColor(...EMER); doc.circle(lX, lY, 5, 'F');
-    doc.setFillColor(...DARK); doc.circle(lX, lY, 3, 'F');
-    doc.setFillColor(...EMER); doc.circle(lX, lY, 1.2, 'F');
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...TWHT);
-    doc.text('PlanneX', lX + 8, lY + 4);
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(6); doc.setTextColor(...EMER);
-    doc.text('I N T E L L I G E N C E   E N G I N E', lX + 8, lY + 8.5);
-
-    const bW = 70;
-    doc.setFillColor(...EMER);
-    doc.roundedRect(W - 14 - bW, 5, bW, 12, 2, 2, 'F');
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(6.5); doc.setTextColor(...DARK);
-    doc.text('PLANNING PAR FAMILLE — PDF', W - 14 - bW / 2, 12.5, { align: 'center' });
-
-    // 5. Tag line
-    const tY = tbH + 18;
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(7); doc.setTextColor(...EMER);
-    doc.text('PLANIFICATION PAR FAMILLE  /  SUIVI DES INTERVENTIONS PLANIFIEES', pW + 14, tY);
-    doc.setDrawColor(...EMER); doc.setLineWidth(0.4);
-    doc.line(pW + 14, tY + 2, pW + 14 + 130, tY + 2);
-
-    // 6. Mega title
-    const mTY = tY + 22;
-    const rawTitle = cleanText(title).toUpperCase()
-        .replace(/[éèêë]/g, 'E').replace(/[àâ]/g, 'A').replace(/[îï]/g, 'I')
-        .replace(/[ùû]/g, 'U').replace(/ç/g, 'C').replace(/[ôö]/g, 'O')
-        .replace(/œ/g, 'OE').replace(/['']/g, "'").replace(/—/g, '-');
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(30); doc.setTextColor(...TWHT);
-    const tLines = doc.splitTextToSize(rawTitle, W * 0.58 - pW - 14);
-    doc.text(tLines, pW + 14, mTY);
-
-    const tBH = tLines.length * 12;
-    const ulY = mTY + tBH;
-    doc.setFillColor(...EMER); doc.rect(pW + 14, ulY, 55, 2.5, 'F');
-    doc.setFillColor(30, 41, 59); doc.rect(pW + 73, ulY, W - pW - 90, 0.5, 'F');
-
-    // 7. Period pill
-    const perY = ulY + 14;
     const start = filter ? filter.start : new Date(parameters.shutdownStart);
     const end = filter ? filter.end : new Date(parameters.shutdownEnd);
-    const perText = `Periode : ${start.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })} au ${end.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
-    doc.setFillColor(15, 23, 42);
-    doc.roundedRect(pW + 14, perY - 6, 155, 11, 2, 2, 'F');
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...TMUT);
-    doc.text(perText, pW + 19, perY + 1.5);
+    const fmtDate = (d: Date) =>
+        d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: '2-digit' }) +
+        ' ' +
+        d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 
-    // 8. KPI strip (5 cards)
-    const totalTasks = results.scheduledTasks.length;
-    const totalMH = results.kpis?.totalManHours || results.scheduledTasks.reduce((s, t) => s + (t.manHours || 0), 0);
-    const totalFamilies = new Set(results.scheduledTasks.map(t => t.family)).size;
-    // Use global pdrItems list (most reliable — always populated by scheduling engine)
-    const globalPdrItemsCover: any[] = (results as any).pdrItems || [];
-    const totalPDR = globalPdrItemsCover.length > 0
-        ? globalPdrItemsCover.length
-        : results.scheduledTasks.reduce((s, t) => s + (t.pdrItems?.length || 0), 0);
-    const durationH = ((end.getTime() - start.getTime()) / 3600000).toFixed(0);
+    const totalTasks = exportedTasks.length;
+    const totalMH = exportedTasks.reduce((s, t) => s + (t.manHours || (t.duration * (t.manpower || 0))), 0);
+    const totalFamilies = new Set(exportedTasks.map(t => t.family || 'Autres')).size;
+    const totalDisciplines = new Set(exportedTasks.map(t => t.discipline || 'Général')).size;
+    const { totalPDR, readyPDR } = collectPdrStatsForTasks(exportedTasks, results);
 
-    const kpis = [
-        { l: 'TACHES', v: String(totalTasks), c: EMER },
-        { l: 'FAMILLES', v: String(totalFamilies), c: BLUE },
-        { l: 'PDR / PREP', v: String(totalPDR), c: PURP },
-        { l: 'CHARGE H-H', v: totalMH.toFixed(0), c: ORANG },
-        { l: 'DUREE (H)', v: durationH, c: RED },
-    ];
-    const kpX = W * 0.60;
-    const kpW = W - kpX - 14;
-    const kpCW = kpW / kpis.length - 2;
-    const kpY2 = tbH + 12;
-    kpis.forEach((k, i) => {
-        const cx = kpX + i * (kpCW + 2.5);
-        doc.setFillColor(15, 23, 42); doc.roundedRect(cx, kpY2, kpCW, 36, 2, 2, 'F');
-        doc.setFillColor(...k.c); doc.rect(cx, kpY2, kpCW, 2, 'F');
-        doc.setFont('helvetica', 'bold'); doc.setFontSize(13); doc.setTextColor(...TWHT);
-        doc.text(k.v, cx + kpCW / 2, kpY2 + 17, { align: 'center' });
-        doc.setFontSize(5.5); doc.setTextColor(...k.c);
-        doc.text(k.l, cx + kpCW / 2, kpY2 + 25, { align: 'center' });
+    const totalHoursInt = Math.max(0, Math.round((end.getTime() - start.getTime()) / 3600000));
+    const days = Math.floor(totalHoursInt / 24);
+    const remHours = totalHoursInt % 24;
+    const durationLabel = days > 0
+        ? (remHours > 0 ? `${days}j ${remHours}h (${totalHoursInt}h)` : `${days}j (${totalHoursInt}h)`)
+        : `${totalHoursInt}h`;
+
+    const formattedMH = Math.round(totalMH).toLocaleString('fr-FR').replace(/[\u00A0\u202F]/g, ' ');
+
+    drawProfessionalCoverPage(doc, {
+        title: cleanText(title).toUpperCase(),
+        category: 'PLANIFICATION & ORDONNANCEMENT',
+        subcategory: 'PLANNING PAR FAMILLE',
+        description: `Suivi detaille des interventions planifiees par famille d'equipements (${fmtDate(start)} au ${fmtDate(end)})`,
+        accentColor: [16, 185, 129],
+        classification: 'USAGE INTERNE',
+        projectName: 'ARRET DE MAINTENANCE INDUSTRIELLE',
+        meta: [
+            { label: 'TACHES PLANIFIEES', value: String(totalTasks) },
+            { label: 'FAMILLES / DISCIPLINES', value: `${totalFamilies} famille(s) / ${totalDisciplines} discipline(s)` },
+            { label: 'CHARGE TOTALE', value: `${formattedMH} H-H` },
+            { label: 'PDR / PREPARATION', value: totalPDR > 0 ? `${totalPDR} piece(s) (${readyPDR} disponible(s))` : '0 piece' },
+            { label: 'DUREE DE LA FENETRE', value: durationLabel },
+            { label: 'MODE / FORMAT', value: `${filter ? 'Plage Filtree' : 'Vue Globale'} - A3 Paysage` },
+        ],
     });
-
-    // 9. Section header
-    const secY = Math.max(perY + 22, mTY + tBH + 55);
-    doc.setFillColor(15, 23, 42); doc.rect(pW, secY - 1, W - pW, 14, 'F');
-    doc.setFillColor(...EMER); doc.rect(pW, secY - 1, 3, 14, 'F');
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(7); doc.setTextColor(...EMER);
-    doc.text('INFORMATIONS DU PROJET', pW + 10, secY + 7);
-
-    // 10. Metadata grid
-    const td = new Date();
-    const gd = `${td.getDate().toString().padStart(2, '0')}/${(td.getMonth() + 1).toString().padStart(2, '0')}/${td.getFullYear()}`;
-    const metas = [
-        { l: 'Generated', v: gd },
-        { l: 'Classification', v: 'USAGE INTERNE' },
-        { l: 'Software', v: 'PlanneX Intelligence Engine' },
-        { l: 'Version', v: 'v4.0 - Family Planning Edition' },
-        { l: 'Format', v: 'A3 Paysage — jsPDF Render' },
-        { l: 'Mode', v: filter ? 'Plage Filtree' : 'Vue Globale' },
-    ];
-    const mSY = secY + 16;
-    const cW2 = (W - pW - 28) / 2;
-    metas.forEach((r, i) => {
-        const col = i % 2, ri = Math.floor(i / 2);
-        const mx = pW + 14 + col * (cW2 + 4), my = mSY + ri * 10;
-        if (ri % 2 === 0) { doc.setFillColor(12, 18, 35); doc.rect(mx - 2, my - 5, cW2, 10, 'F'); }
-        doc.setFont('helvetica', 'bold'); doc.setFontSize(6.5); doc.setTextColor(...TSUB);
-        doc.text(r.l.toUpperCase(), mx + 2, my);
-        doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(203, 213, 225);
-        doc.text(r.v, mx + 38, my);
-    });
-
-    // 11. Bottom capsule bar
-    const bBarY = H - 22;
-    doc.setFillColor(...PANEL); doc.rect(pW, bBarY, W - pW, 22, 'F');
-    doc.setDrawColor(30, 41, 59); doc.setLineWidth(0.3); doc.line(pW, bBarY, W, bBarY);
-    const caps: { t: string; c: [number, number, number] }[] = [
-        { t: 'PLANNING PAR FAMILLE', c: EMER },
-        { t: 'RAPPORT OFFICIEL', c: BLUE },
-        { t: 'USAGE INTERNE', c: PURP },
-    ];
-    let cX = pW + 14;
-    caps.forEach(cap => {
-        doc.setFont('helvetica', 'bold'); doc.setFontSize(5.5);
-        const tw = doc.getTextWidth(cap.t) + 10;
-        doc.setFillColor(Math.round(cap.c[0] * 0.15), Math.round(cap.c[1] * 0.15), Math.round(cap.c[2] * 0.15));
-        doc.roundedRect(cX, bBarY + 5, tw, 8, 1.5, 1.5, 'F');
-        doc.setDrawColor(...cap.c); doc.setLineWidth(0.3);
-        doc.roundedRect(cX, bBarY + 5, tw, 8, 1.5, 1.5, 'S');
-        doc.setTextColor(...cap.c);
-        doc.text(cap.t, cX + tw / 2, bBarY + 10.5, { align: 'center' });
-        cX += tw + 4;
-    });
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(7); doc.setTextColor(51, 65, 85);
-    doc.text('PAGE DE COUVERTURE', W - 14, bBarY + 11, { align: 'right' });
-
-    // 12. Corner marks
-    doc.setDrawColor(...EMER); doc.setLineWidth(0.5);
-    doc.line(pW + 8, tbH + 4, pW + 13, tbH + 4);
-    doc.line(pW + 8, tbH + 4, pW + 8, tbH + 9);
-    doc.line(W - 14, bBarY - 8, W - 19, bBarY - 8);
-    doc.line(W - 14, bBarY - 8, W - 14, bBarY - 13);
 };
 
 const drawHeader = (doc: jsPDF, title: string, parameters: AppParameters, filter?: { start: Date, end: Date } | null) => {
@@ -441,15 +341,11 @@ export const exportPlanningToPDF = async (
 ): Promise<jsPDF> => {
     return new Promise((resolve, reject) => {
         try {
-            const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
+            const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true });
             const pageWidth = doc.internal.pageSize.getWidth();
             const pageHeight = doc.internal.pageSize.getHeight();
             const margin = 15;
             let currentY = margin;
-
-            // ── COVER PAGE (always page 1) ─────────────────────────────────────
-            drawFamilyPlanningCoverPage(doc, results, parameters, title, filter);
-            doc.addPage('a3', 'l');
 
             const showChronology = options?.showChronology ?? true;
             const showSubtotals = options?.showSubtotals ?? true;
@@ -487,176 +383,397 @@ export const exportPlanningToPDF = async (
                 }
             }
 
+            // ── COVER PAGE (always page 1 — drawProfessionalCoverPage adds Page 2 automatically) ──
+            drawFamilyPlanningCoverPage(doc, tasksToExport, results, parameters, title, filter);
+
             if (showDashboard) {
-                drawHeader(doc, title, parameters, filter);
-                currentY = 50;
+                drawHeader(doc, `${title} — Tableau de Bord Exécutif`, parameters, filter);
+                currentY = 47;
 
-                // --- DATA AGGREGATION ---
+                const fmtInt = (n: number) => Math.round(n).toLocaleString('fr-FR').replace(/[\u00A0\u202F]/g, ' ');
+                const { totalPDR: totalPDRs, readyPDR: readyPDRs, tasksWithPDR } = collectPdrStatsForTasks(tasksToExport, results);
+
                 let highRiskCount = 0;
-                let tasksWithPDR = 0;
-                let totalPDRs = 0;
-
-                const durationByDiscipline: Record<string, number> = {};
-                const tasksByDisciplineCount: Record<string, number> = {};
-                const tasksByMaintenance: Record<string, number> = {};
-
+                let permitTasksCount = 0;
                 let scaffoldingCount = 0;
                 let handlingCount = 0;
-                let bothCount = 0;
-                let scaffoldingOnlyCount = 0;
-                let handlingOnlyCount = 0;
 
-                const familleStats: Record<string, { duration: number, count: number, maxTeamsSize: Map<string, number>, uniqueTeams: Set<string> }> = {};
+                const hhByDisc: Record<string, number> = {};
+                const countByDisc: Record<string, number> = {};
+                const teamsByDisc: Record<string, Set<string>> = {};
 
-                // ─── PDR: use global results.pdrItems as authoritative source ───────────
-                const globalPdrItems: any[] = (results as any).pdrItems || [];
-                totalPDRs = globalPdrItems.length;
-                // Build set of OTs that have at least one PDR item
-                const otWithPdr = new Set<string>(
-                    globalPdrItems.map((p: any) => String(p.OT ?? '').trim()).filter(Boolean)
-                );
+                const realTeamSizes = new Map<string, number>();
+                const shiftIntervals: { s: number; e: number; mp: number }[] = [];
+
+                const famMap: Record<
+                    string,
+                    {
+                        count: number;
+                        hh: number;
+                        thr: number;
+                        pdrTasks: number;
+                        teams: Set<string>;
+                        minStart: Date | null;
+                        maxEnd: Date | null;
+                    }
+                > = {};
+
+                const globalPdrList: any[] = (results as any).pdrItems || [];
+                const otWithPdr = new Set<string>(globalPdrList.map(p => String(p.OT ?? '').trim()).filter(Boolean));
 
                 tasksToExport.forEach(task => {
                     if (task.isHighRisk) highRiskCount++;
+                    const hasAnyPermit =
+                        (task.permitRecords && task.permitRecords.length > 0) ||
+                        task.permisFeu === 1 ||
+                        task.permisTravailHauteur === 1 ||
+                        task.permisPenetration === 1 ||
+                        task.permisLevage === 1 ||
+                        task.permisExcavation === 1;
+                    if (hasAnyPermit) permitTasksCount++;
+                    if (task['Scaffolding Required'] === 1) scaffoldingCount++;
+                    if (task['Handling required'] === 1) handlingCount++;
 
-                    // A task "has PDR" if its OT appears in the global pdrItems list,
-                    // OR if its own per-task pdrItems is non-empty (already linked),
-                    // OR if it has a legacy preparatifs text value.
-                    const taskOt = String(task.ot ?? '').trim();
-                    const hasPdrGlobal = taskOt && taskOt !== '0' && taskOt !== 'null' && otWithPdr.has(taskOt);
-                    const hasPdrTask = (task.pdrItems?.length ?? 0) > 0;
-                    const hasPdrPrep = (() => {
-                        const p = task.preparatifs;
-                        return !!p && String(p).trim() !== '' && String(p).trim() !== '0';
-                    })();
+                    const disc = (task.discipline || 'Général').trim();
+                    const taskHH = task.manHours || task.duration * (task.manpower || 1);
+                    hhByDisc[disc] = (hhByDisc[disc] || 0) + taskHH;
+                    countByDisc[disc] = (countByDisc[disc] || 0) + 1;
+                    if (!teamsByDisc[disc]) teamsByDisc[disc] = new Set();
 
-                    if (hasPdrGlobal || hasPdrTask || hasPdrPrep) {
-                        tasksWithPDR++;
-                    }
+                    const stripDisc = (raw: string) => {
+                        const s = String(raw || '').trim();
+                        if (disc && s.toLowerCase().startsWith(disc.toLowerCase() + ' ')) return s.slice(disc.length).trim() || s;
+                        return s || 'EQ1';
+                    };
 
-                    const discipline = task.discipline || 'Général';
-                    durationByDiscipline[discipline] = (durationByDiscipline[discipline] || 0) + task.duration;
-                    tasksByDisciplineCount[discipline] = (tasksByDisciplineCount[discipline] || 0) + 1;
-
-                    const maintType = task.maintenanceType?.toUpperCase() || 'AUTRES';
-                    tasksByMaintenance[maintType] = (tasksByMaintenance[maintType] || 0) + 1;
-
-                    const needsScaffolding = task['Scaffolding Required'] === 1;
-                    const needsHandling = task['Handling required'] === 1;
-                    if (needsScaffolding) scaffoldingCount++;
-                    if (needsHandling) handlingCount++;
-                    if (needsScaffolding && needsHandling) bothCount++;
-                    if (needsScaffolding && !needsHandling) scaffoldingOnlyCount++;
-                    if (!needsScaffolding && needsHandling) handlingOnlyCount++;
-
-                    // Famille Stats (Equipes & Personnes)
                     const fam = task.family || 'Sans Famille';
-                    if (!familleStats[fam]) {
-                        familleStats[fam] = { duration: 0, count: 0, maxTeamsSize: new Map(), uniqueTeams: new Set() };
+                    if (!famMap[fam]) {
+                        famMap[fam] = { count: 0, hh: 0, thr: 0, pdrTasks: 0, teams: new Set(), minStart: null, maxEnd: null };
                     }
-                    familleStats[fam].duration += task.duration;
-                    familleStats[fam].count++;
+                    const fEntry = famMap[fam];
+                    fEntry.count++;
+                    fEntry.hh += taskHH;
+                    if (task.isHighRisk) fEntry.thr++;
 
-                    if (task.team) {
-                        familleStats[fam].uniqueTeams.add(task.team);
-                        const curSize = familleStats[fam].maxTeamsSize.get(task.team) || 0;
-                        if (task.manpower > curSize) {
-                            familleStats[fam].maxTeamsSize.set(task.team, task.manpower);
-                        }
+                    const taskOt = String(task.ot ?? '').trim();
+                    const hasTaskPdr =
+                        (taskOt && taskOt !== '0' && otWithPdr.has(taskOt)) ||
+                        (task.pdrItems && task.pdrItems.length > 0) ||
+                        (!!task.preparatifs && String(task.preparatifs).trim() !== '' && String(task.preparatifs).trim() !== '0');
+                    if (hasTaskPdr) fEntry.pdrTasks++;
+
+                    if (!fEntry.minStart || task.startTime < fEntry.minStart) fEntry.minStart = task.startTime;
+                    if (!fEntry.maxEnd || task.endTime > fEntry.maxEnd) fEntry.maxEnd = task.endTime;
+
+                    const mp = task.manpower || 1;
+                    if (Array.isArray(task.shiftAssignments) && task.shiftAssignments.length > 0) {
+                        task.shiftAssignments.forEach(sh => {
+                            const cleanTm = stripDisc(sh.teamType || task.team);
+                            const key = `${disc}::${cleanTm}`;
+                            const sz = sh.manpower || mp;
+                            realTeamSizes.set(key, Math.max(realTeamSizes.get(key) || 0, sz));
+                            teamsByDisc[disc].add(cleanTm);
+                            fEntry.teams.add(key);
+                            const a = new Date(sh.startTime).getTime();
+                            const b = new Date(sh.endTime).getTime();
+                            if (!isNaN(a) && !isNaN(b) && b > a) shiftIntervals.push({ s: a, e: b, mp: sz });
+                        });
+                    } else {
+                        const cleanTm = stripDisc(task.team);
+                        const key = `${disc}::${cleanTm}`;
+                        realTeamSizes.set(key, Math.max(realTeamSizes.get(key) || 0, mp));
+                        teamsByDisc[disc].add(cleanTm);
+                        fEntry.teams.add(key);
+                        const a = task.startTime.getTime();
+                        const b = task.endTime.getTime();
+                        if (!isNaN(a) && !isNaN(b) && b > a) shiftIntervals.push({ s: a, e: b, mp });
                     }
                 });
 
+                const distinctTeamsCount = realTeamSizes.size;
+                let totalMobilizedMp = 0;
+                realTeamSizes.forEach(sz => { totalMobilizedMp += sz; });
+
+                // Global simultaneous peak & daily peak histogram
+                const calcPeakInWindow = (wStart: number, wEnd: number): number => {
+                    const evs: { t: number; type: 's' | 'e'; mp: number }[] = [];
+                    shiftIntervals.forEach(iv => {
+                        const s = Math.max(wStart, iv.s);
+                        const e = Math.min(wEnd, iv.e);
+                        if (e > s) {
+                            evs.push({ t: s, type: 's', mp: iv.mp });
+                            evs.push({ t: e, type: 'e', mp: iv.mp });
+                        }
+                    });
+                    if (evs.length === 0) return 0;
+                    evs.sort((a, b) => a.t - b.t || (a.type === 'e' ? -1 : 1));
+                    let cur = 0;
+                    let pk = 0;
+                    for (let i = 0; i < evs.length; i++) {
+                        cur += evs[i].type === 's' ? evs[i].mp : -evs[i].mp;
+                        if (i + 1 < evs.length && evs[i + 1].t === evs[i].t) continue;
+                        if (cur > pk) pk = cur;
+                    }
+                    return pk;
+                };
+
+                const minTaskMs = tasksToExport.length > 0 ? Math.min(...tasksToExport.map(t => t.startTime.getTime())) : new Date(parameters.shutdownStart).getTime();
+                const maxTaskMs = tasksToExport.length > 0 ? Math.max(...tasksToExport.map(t => t.endTime.getTime())) : new Date(parameters.shutdownEnd).getTime();
+                const globalPeakMp = calcPeakInWindow(minTaskMs, maxTaskMs);
+
+                // Backward-pass Critical Path count + Margin vs Shutdown End
+                const byId = new Map<number, ScheduledTask>();
+                const succs = new Map<number, number[]>();
+                tasksToExport.forEach(t => { byId.set(t.id, t); succs.set(t.id, []); });
+                tasksToExport.forEach(t => {
+                    (t.predecessor || []).forEach(pid => {
+                        if (byId.has(pid) && pid !== t.id) succs.get(pid)!.push(t.id);
+                    });
+                });
+                const lfMap = new Map<number, number>();
+                let criticalTasksCount = 0;
+                [...tasksToExport]
+                    .sort((a, b) => b.endTime.getTime() - a.endTime.getTime())
+                    .forEach(t => {
+                        const sc = succs.get(t.id) || [];
+                        if (sc.length === 0) {
+                            lfMap.set(t.id, maxTaskMs);
+                        } else {
+                            let minLS = maxTaskMs;
+                            sc.forEach(sid => {
+                                const st = byId.get(sid)!;
+                                const sLF = lfMap.get(sid) ?? maxTaskMs;
+                                const sLS = sLF - (st.endTime.getTime() - st.startTime.getTime());
+                                if (sLS < minLS) minLS = sLS;
+                            });
+                            lfMap.set(t.id, Math.max(t.endTime.getTime(), minLS));
+                        }
+                        const floatH = Math.max(0, ((lfMap.get(t.id) || maxTaskMs) - t.endTime.getTime()) / 3_600_000);
+                        if (floatH <= 0.5) criticalTasksCount++;
+                    });
+
+                const shutdownEndMs = new Date(parameters.shutdownEnd).getTime();
+                const marginH = Math.round((shutdownEndMs - maxTaskMs) / 3_600_000);
+                const endShort = new Date(maxTaskMs).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+                const marginLabel = marginH >= 0 ? `Fin ${endShort} (+${marginH}h marge)` : `Fin ${endShort} (${marginH}h depass.)`;
+
                 const totalTasks = tasksToExport.length;
-                const totalHours = tasksToExport.reduce((sum, t) => sum + t.manHours, 0);
+                const totalHours = tasksToExport.reduce((sum, t) => sum + (t.manHours || t.duration * (t.manpower || 1)), 0);
+                const famCount = Object.keys(famMap).length;
+                const discCount = Object.keys(hhByDisc).length;
 
+                // ── ROW 1: 6 STRATEGIC EXECUTIVE KPI CARDS ────────────────────
                 if (dashboardOpts.kpis) {
-                    const kpiWidth = (pageWidth - (margin * 2) - 15) / 4;
-                    const kpiHeight = 28;
+                    const gap = 4;
+                    const kpiW = (pageWidth - margin * 2 - gap * 5) / 6;
+                    const kpiH = 27;
 
-                    // Row 1
-                    drawKpiCard(doc, margin, currentY, kpiWidth, kpiHeight, "Volume Horaire", `${totalHours.toFixed(0)}`, "Heures-Hommes Totales", [59, 130, 246]);
-                    drawKpiCard(doc, margin + kpiWidth + 5, currentY, kpiWidth, kpiHeight, "Volume Tâches", `${totalTasks}`, "Interventions Planifiées", [139, 92, 246]);
-                    drawKpiCard(doc, margin + (kpiWidth + 5) * 2, currentY, kpiWidth, kpiHeight, "Pièces de Rechange", `${totalPDRs}`, `issues de ${tasksWithPDR} tâches`, [16, 185, 129]);
-                    drawKpiCard(doc, margin + (kpiWidth + 5) * 3, currentY, kpiWidth, kpiHeight, "Sécurité (HSE)", `${highRiskCount}`, "Tâches à Haut Risque (THR)", [239, 68, 68]);
+                    drawKpiCard(doc, margin + (kpiW + gap) * 0, currentY, kpiW, kpiH, 'Charge Totale', `${fmtInt(totalHours)} H-H`, 'Volume Horaire Engage', [59, 130, 246]);
+                    drawKpiCard(doc, margin + (kpiW + gap) * 1, currentY, kpiW, kpiH, 'Interventions', `${totalTasks} taches`, `${famCount} famille(s) - ${discCount} disc.`, [139, 92, 246]);
+                    drawKpiCard(doc, margin + (kpiW + gap) * 2, currentY, kpiW, kpiH, 'Pic & Equipes', `${globalPeakMp} pers.`, `${distinctTeamsCount} eq. (${totalMobilizedMp}p mob.)`, [99, 102, 241]);
+                    drawKpiCard(doc, margin + (kpiW + gap) * 3, currentY, kpiW, kpiH, 'Chemin Critique', `${criticalTasksCount} crit.`, marginLabel, marginH >= 0 ? [16, 185, 129] : [245, 158, 11]);
+                    drawKpiCard(doc, margin + (kpiW + gap) * 4, currentY, kpiW, kpiH, 'Securite (HSE)', `${highRiskCount} THR`, `${permitTasksCount} tache(s) permis`, [239, 68, 68]);
+                    drawKpiCard(doc, margin + (kpiW + gap) * 5, currentY, kpiW, kpiH, 'Readiness PDR', `${totalPDRs} pieces`, `${readyPDRs} dispo - ${tasksWithPDR} taches`, [6, 182, 212]);
 
-                    currentY += kpiHeight + 5;
-
-                    // Row 2
-                    drawKpiCard(doc, margin, currentY, kpiWidth, kpiHeight, "Échafaudage", `${scaffoldingCount}`, `dont ${bothCount} avec manutention`, [34, 211, 238]);
-                    drawKpiCard(doc, margin + kpiWidth + 5, currentY, kpiWidth, kpiHeight, "Manutention", `${handlingCount}`, `dont ${bothCount} avec échafaudage`, [129, 140, 248]);
-
-                    const prepTypesCount = Object.keys(tasksByMaintenance).length;
-                    drawKpiCard(doc, margin + (kpiWidth + 5) * 2, currentY, kpiWidth, kpiHeight, "Types Maintenance", `${prepTypesCount}`, "Classifications utilisées", [245, 158, 11]);
-
-                    const famCount = Object.keys(familleStats).length;
-                    drawKpiCard(doc, margin + (kpiWidth + 5) * 3, currentY, kpiWidth, kpiHeight, "Couverture Familles", `${famCount}`, "Équipements distincts impactés", [168, 85, 247]);
-
-                    currentY += kpiHeight + 15;
+                    currentY += kpiH + 7;
                 }
 
+                // ── ROW 2: DAILY PEAK HISTOGRAM (LEFT) + DISCIPLINE BREAKDOWN (RIGHT) ──
                 if (dashboardOpts.charts) {
-                    const third = (pageWidth - margin * 2) / 3;
-                    const chartCenterX1 = margin + (third / 2);
-                    const chartCenterX2 = margin + third + (third / 2);
-                    const chartCenterX3 = margin + (third * 2) + (third / 2);
+                    const panelH = 82;
+                    const leftW = Math.round((pageWidth - margin * 2 - 6) * 0.58);
+                    const rightW = pageWidth - margin * 2 - 6 - leftW;
+                    const rightX = margin + leftW + 6;
 
-                    doc.setTextColor(15, 23, 42); doc.setFontSize(10); doc.setFont('helvetica', 'bold');
+                    // Left Card: Daily Simultaneous Manpower Histogram
+                    doc.setFillColor(248, 250, 252);
+                    doc.roundedRect(margin, currentY, leftW, panelH, 3, 3, 'F');
+                    doc.setDrawColor(226, 232, 240);
+                    doc.setLineWidth(0.3);
+                    doc.roundedRect(margin, currentY, leftW, panelH, 3, 3, 'S');
 
-                    // Donut 1: Répartition Maintenance
-                    const maintColors = [[16, 185, 129], [245, 158, 11], [59, 130, 246], [139, 92, 246], [100, 116, 139]];
-                    const maintData = Object.entries(tasksByMaintenance)
-                        .map(([label, val], idx) => ({ label, val, color: maintColors[idx % maintColors.length] as [number, number, number] }))
-                        .sort((a, b) => b.val - a.val)
-                        .slice(0, 5); // top 5
+                    doc.setFont('helvetica', 'bold');
+                    doc.setFontSize(9.5);
+                    doc.setTextColor(15, 23, 42);
+                    doc.text('COURBE DE MOBILISATION JOURNALIERE (EFFECTIF PIC / JOUR)', margin + 5, currentY + 7);
+                    doc.setFont('helvetica', 'normal');
+                    doc.setFontSize(7);
+                    doc.setTextColor(100, 116, 139);
+                    doc.text(`Pic simultane maximal sur site : ${globalPeakMp} pers.`, margin + 5, currentY + 12);
 
-                    doc.text("Répartition Type Maintenance", chartCenterX1, currentY, { align: 'center' });
-                    drawDonutChart(doc, chartCenterX1, currentY + 32, 20, maintData, totalTasks, "TÂCHES");
+                    const histStart = new Date(filter ? filter.start : parameters.shutdownStart);
+                    histStart.setHours(0, 0, 0, 0);
+                    const histEnd = new Date(filter ? filter.end : Math.max(new Date(parameters.shutdownEnd).getTime(), maxTaskMs));
+                    histEnd.setHours(23, 59, 59, 999);
 
-                    // Donut 2: PDR
-                    const donutPDRData = [
-                        { label: 'Avec PDR', val: tasksWithPDR, color: [59, 130, 246] as [number, number, number] },
-                        { label: 'Sans PDR', val: totalTasks - tasksWithPDR, color: [203, 213, 225] as [number, number, number] }
+                    const dayBuckets: { label: string; peak: number }[] = [];
+                    const dCursor = new Date(histStart);
+                    let guard = 0;
+                    while (dCursor.getTime() <= histEnd.getTime() && guard < 35) {
+                        guard++;
+                        const dS = new Date(dCursor.getFullYear(), dCursor.getMonth(), dCursor.getDate(), 0, 0, 0, 0).getTime();
+                        const dE = dS + 24 * 3_600_000;
+                        const pk = calcPeakInWindow(dS, dE);
+                        dayBuckets.push({
+                            label: `${String(dCursor.getDate()).padStart(2, '0')}/${String(dCursor.getMonth() + 1).padStart(2, '0')}`,
+                            peak: pk,
+                        });
+                        dCursor.setDate(dCursor.getDate() + 1);
+                    }
+
+                    if (dayBuckets.length > 0) {
+                        const plotX = margin + 8;
+                        const plotY = currentY + 20;
+                        const plotW = leftW - 16;
+                        const plotH = panelH - 31;
+                        const maxVal = Math.max(1, ...dayBuckets.map(b => b.peak));
+                        const stepW = plotW / dayBuckets.length;
+                        const barW = Math.min(13, Math.max(3, stepW * 0.62));
+
+                        // Baseline & Peak guideline
+                        doc.setDrawColor(203, 213, 225);
+                        doc.setLineWidth(0.25);
+                        doc.line(plotX, plotY + plotH, plotX + plotW, plotY + plotH);
+
+                        dayBuckets.forEach((b, idx) => {
+                            const bh = b.peak > 0 ? Math.max(2, (b.peak / maxVal) * (plotH - 6)) : 0;
+                            const bx = plotX + idx * stepW + (stepW - barW) / 2;
+                            const by = plotY + plotH - bh;
+                            const isMax = b.peak > 0 && b.peak === globalPeakMp;
+
+                            if (bh > 0) {
+                                doc.setFillColor(...(isMax ? ([245, 158, 11] as [number, number, number]) : ([16, 185, 129] as [number, number, number])));
+                                doc.roundedRect(bx, by, barW, bh, 1, 1, 'F');
+                                doc.setFont('helvetica', 'bold');
+                                doc.setFontSize(6.2);
+                                doc.setTextColor(...(isMax ? ([180, 83, 9] as [number, number, number]) : ([15, 23, 42] as [number, number, number])));
+                                doc.text(`${b.peak}p`, bx + barW / 2, by - 1.5, { align: 'center' });
+                            }
+                            if (dayBuckets.length <= 20 || idx % 2 === 0) {
+                                doc.setFont('helvetica', 'normal');
+                                doc.setFontSize(6);
+                                doc.setTextColor(100, 116, 139);
+                                doc.text(b.label, bx + barW / 2, plotY + plotH + 4.5, { align: 'center' });
+                            }
+                        });
+                    }
+
+                    // Right Card: Discipline Breakdown (H-H, %, integer tasks & teams)
+                    doc.setFillColor(248, 250, 252);
+                    doc.roundedRect(rightX, currentY, rightW, panelH, 3, 3, 'F');
+                    doc.setDrawColor(226, 232, 240);
+                    doc.setLineWidth(0.3);
+                    doc.roundedRect(rightX, currentY, rightW, panelH, 3, 3, 'S');
+
+                    doc.setFont('helvetica', 'bold');
+                    doc.setFontSize(9.5);
+                    doc.setTextColor(15, 23, 42);
+                    doc.text('CHARGE H-H, TACHES & EQUIPES PAR DISCIPLINE', rightX + 5, currentY + 7);
+                    doc.setFont('helvetica', 'normal');
+                    doc.setFontSize(7);
+                    doc.setTextColor(100, 116, 139);
+                    const logSummary =
+                        scaffoldingCount > 0 || handlingCount > 0
+                            ? `Logistique : ${scaffoldingCount} echafaudage(s) · ${handlingCount} manutention(s)`
+                            : `Repartition sur ${discCount} discipline(s) active(s)`;
+                    doc.text(logSummary, rightX + 5, currentY + 12);
+
+                    const discPalette: [number, number, number][] = [
+                        [16, 185, 129],
+                        [59, 130, 246],
+                        [245, 158, 11],
+                        [139, 92, 246],
+                        [239, 68, 68],
+                        [6, 182, 212],
                     ];
-                    doc.text("Besoins Pièces de Rechange", chartCenterX2, currentY, { align: 'center' });
-                    drawDonutChart(doc, chartCenterX2, currentY + 32, 20, donutPDRData, totalTasks, "TÂCHES");
+                    const sortedDiscs = Object.entries(hhByDisc)
+                        .sort((a, b) => b[1] - a[1])
+                        .slice(0, 5);
 
-                    // Donut 3: Logistique
-                    const donutLogisticData = [
-                        { label: 'Échafaudage', val: scaffoldingOnlyCount, color: [34, 211, 238] as [number, number, number] },
-                        { label: 'Manutention', val: handlingOnlyCount, color: [129, 140, 248] as [number, number, number] },
-                        { label: 'Les Deux', val: bothCount, color: [167, 139, 250] as [number, number, number] },
-                        { label: 'Aucun', val: totalTasks - scaffoldingOnlyCount - handlingOnlyCount - bothCount, color: [203, 213, 225] as [number, number, number] }
-                    ];
-                    doc.text("Besoins Logistiques", chartCenterX3, currentY, { align: 'center' });
-                    drawDonutChart(doc, chartCenterX3, currentY + 32, 20, donutLogisticData, totalTasks, "TÂCHES");
+                    let dy = currentY + 19;
+                    sortedDiscs.forEach(([dName, dHH], idx) => {
+                        const pct = totalHours > 0 ? (dHH / totalHours) * 100 : 0;
+                        const tCnt = countByDisc[dName] || 0;
+                        const eqCnt = teamsByDisc[dName]?.size || 0;
+                        const col = discPalette[idx % discPalette.length];
 
-                    currentY += 32 + 20 + 20;
+                        doc.setFont('helvetica', 'bold');
+                        doc.setFontSize(7.5);
+                        doc.setTextColor(15, 23, 42);
+                        doc.text(cleanText(dName), rightX + 6, dy);
 
-                    // Bar Charts (Side by Side)
-                    const colors = [[59, 130, 246], [16, 185, 129], [245, 158, 11], [139, 92, 246], [239, 68, 68], [14, 165, 233], [236, 72, 153], [100, 116, 139]];
+                        doc.setFont('helvetica', 'bold');
+                        doc.setFontSize(7);
+                        doc.setTextColor(51, 65, 85);
+                        doc.text(
+                            `${fmtInt(dHH)} H-H (${pct.toFixed(1)}%)  |  ${tCnt} tache${tCnt > 1 ? 's' : ''}  |  ${eqCnt} eq.`,
+                            rightX + rightW - 6,
+                            dy,
+                            { align: 'right' }
+                        );
 
-                    const durationData = Object.entries(durationByDiscipline)
-                        .map(([label, val], idx) => ({ label, val, color: colors[idx % colors.length] as [number, number, number] }))
-                        .sort((a, b) => b.val - a.val);
+                        const barTrackW = rightW - 12;
+                        doc.setFillColor(226, 232, 240);
+                        doc.roundedRect(rightX + 6, dy + 2, barTrackW, 3.8, 1, 1, 'F');
+                        doc.setFillColor(...col);
+                        doc.roundedRect(rightX + 6, dy + 2, Math.max(2, (barTrackW * pct) / 100), 3.8, 1, 1, 'F');
 
-                    const tasksCountData = Object.entries(tasksByDisciplineCount)
-                        .map(([label, val], idx) => ({ label, val, color: colors[(idx + 2) % colors.length] as [number, number, number] }))
-                        .sort((a, b) => b.val - a.val);
+                        dy += 12;
+                    });
 
-                    doc.setTextColor(15, 23, 42); doc.setFontSize(10); doc.setFont('helvetica', 'bold');
-
-                    const halfChartWidth = (pageWidth - (margin * 2) - 10) / 2;
-                    doc.text("Volume Horaire par Discipline (H-H)", margin, currentY);
-                    drawVerticalColumnChart(doc, margin, currentY + 8, halfChartWidth, 45, durationData);
-
-                    doc.text("Nombre de Tâches par Discipline", margin + halfChartWidth + 10, currentY);
-                    drawVerticalColumnChart(doc, margin + halfChartWidth + 10, currentY + 8, halfChartWidth, 45, tasksCountData);
-
-                    currentY += 45 + 15;
+                    currentY += panelH + 7;
                 }
+
+                // ── ROW 3: FAMILY EXECUTIVE SUMMARY TABLE ─────────────────────
+                doc.setFont('helvetica', 'bold');
+                doc.setFontSize(10.5);
+                doc.setTextColor(15, 23, 42);
+                doc.text("SYNTHESE EXECUTIVE PAR FAMILLE D'EQUIPEMENTS", margin, currentY + 4);
+                currentY += 7;
+
+                const famRows = Object.entries(famMap)
+                    .sort((a, b) => b[1].hh - a[1].hh)
+                    .map(([fName, st]) => {
+                        const spanDays =
+                            st.minStart && st.maxEnd
+                                ? ((st.maxEnd.getTime() - st.minStart.getTime()) / (24 * 3_600_000)).toFixed(1)
+                                : '0.0';
+                        const pctHH = totalHours > 0 ? ((st.hh / totalHours) * 100).toFixed(1) + '%' : '0%';
+                        return [
+                            cleanText(fName),
+                            String(st.count),
+                            String(st.teams.size),
+                            st.minStart ? formatDate(st.minStart) : '-',
+                            st.maxEnd ? formatDate(st.maxEnd) : '-',
+                            `${spanDays} j`,
+                            `${fmtInt(st.hh)} H-H (${pctHH})`,
+                            String(st.thr),
+                            String(st.pdrTasks),
+                        ];
+                    });
+
+                autoTable(doc, {
+                    startY: currentY,
+                    head: [['Famille', 'Tâches', 'Équipes', 'Début Planifié', 'Fin Planifiée', 'Amplitude', 'Charge H-H', 'THR (HSE)', 'Tâches PDR']],
+                    body: famRows,
+                    theme: 'grid',
+                    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 8.5, cellPadding: 2.5 },
+                    styles: { fontSize: 8.5, cellPadding: 2.2, valign: 'middle' },
+                    columnStyles: {
+                        1: { halign: 'center', cellWidth: 22 },
+                        2: { halign: 'center', cellWidth: 22 },
+                        3: { halign: 'center', cellWidth: 38 },
+                        4: { halign: 'center', cellWidth: 38 },
+                        5: { halign: 'right', cellWidth: 26 },
+                        6: { halign: 'right', cellWidth: 44, fontStyle: 'bold' },
+                        7: { halign: 'center', cellWidth: 24 },
+                        8: { halign: 'center', cellWidth: 26 },
+                    },
+                });
 
                 doc.addPage();
-                currentY = margin;
+                drawHeader(doc, title, parameters, filter);
+                currentY = 50;
 
             } else {
                 drawHeader(doc, title, parameters, filter);
@@ -688,8 +805,13 @@ export const exportPlanningToPDF = async (
                     didParseCell: (data) => { if (data.section === 'body') data.cell.text = [cleanText(data.cell.raw as string)]; }
                 });
 
-                doc.addPage();
-                currentY = margin;
+                const afterChronoY = (doc as any).lastAutoTable?.finalY || (currentY + 40);
+                if (afterChronoY > pageHeight - 95) {
+                    doc.addPage();
+                    currentY = margin;
+                } else {
+                    currentY = afterChronoY + 14;
+                }
             }
 
             doc.setDrawColor(16, 185, 129);
@@ -848,13 +970,13 @@ export const exportPlanningToPDF = async (
                 currentY = (doc as any).lastAutoTable.finalY + 10;
             }
 
-            const pageCount = (doc as any).internal.pages.length;
-            for (let i = 1; i <= pageCount; i++) {
+            const pageCount = doc.getNumberOfPages();
+            for (let i = 2; i <= pageCount; i++) {
                 doc.setPage(i);
                 doc.setFontSize(8);
                 doc.setTextColor(150, 150, 150);
-                doc.text('Created by PlanneX', margin, pageHeight - 10, { align: 'left' });
-                doc.text(`Page ${i} / ${pageCount}`, pageWidth - margin, pageHeight - 10, { align: 'right' });
+                doc.text('PlanneX - Planning par Famille', margin, pageHeight - 8, { align: 'left' });
+                doc.text(`Page ${i} / ${pageCount}`, pageWidth - margin, pageHeight - 8, { align: 'right' });
             }
 
             resolve(doc);

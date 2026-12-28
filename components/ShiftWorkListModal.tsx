@@ -18,11 +18,9 @@ const formatDate = (date: Date): string => {
 };
 
 export const ShiftWorkListModal: React.FC<ShiftWorkListModalProps> = ({ isOpen, onClose, tasks, onBack }) => {
-    if (!isOpen) return null;
-
     const groupedTasks = useMemo(() => {
         const byFamily: Record<string, ScheduledTask[]> = {};
-        tasks.forEach(task => {
+        (tasks || []).forEach(task => {
             const family = task.family || 'Sans Famille';
             if (!byFamily[family]) {
                 byFamily[family] = [];
@@ -37,6 +35,8 @@ export const ShiftWorkListModal: React.FC<ShiftWorkListModalProps> = ({ isOpen, 
 
         return Object.entries(byFamily).sort(([a], [b]) => a.localeCompare(b));
     }, [tasks]);
+
+    if (!isOpen) return null;
 
     return (
         <div 

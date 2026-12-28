@@ -85,7 +85,7 @@ export function recomputeScenario(
         const base = taskMap.get(id);
         if (!base) continue;
 
-        const override = overrides[id] || {};
+        const override: Partial<ScenarioTaskOverride> = overrides[id] || {};
         const durationHours = override.newDuration ?? base.duration;
         const extraDelayMs = (override.delayDays ?? 0) * 24 * 60 * 60 * 1000;
 

@@ -1,4 +1,4 @@
-﻿
+
 import jsPDF from 'jspdf';
 import type { CalculationResults, ScheduledTask, AppParameters } from '../types';
 
@@ -204,7 +204,7 @@ export const exportGanttByTeamPDF = async (
     displayOptions: DisplayOptions,
     filter?: { start: Date, end: Date } | null
 ): Promise<jsPDF> => {
-    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true });
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
     const margin = 10;
@@ -269,9 +269,13 @@ export const exportGanttByTeamPDF = async (
     };
 
     const drawHeader = (teamName: string, teamTasks: ScheduledTask[]) => {
+        const disc = String(teamTasks[0]?.discipline || '').trim();
+        const cleanTeam = disc && teamName.toLowerCase().startsWith(disc.toLowerCase() + ' ')
+            ? (teamName.slice(disc.length).trim() || teamName)
+            : teamName;
         doc.setFillColor(248, 250, 252); doc.rect(0, 0, pageWidth, headerHeight + margin, 'F');
         doc.setFontSize(18); doc.setFont('helvetica', 'bold'); doc.setTextColor(15, 23, 42);
-        doc.text(`PLAN DE TRAVAIL : ${teamName.toUpperCase()}`, margin, margin + 8);
+        doc.text(`PLAN DE TRAVAIL : ${cleanTeam.toUpperCase()}`, margin, margin + 8);
         const totalHours = teamTasks.reduce((s, t) => s + t.manHours, 0);
         const uniqueEquipments = new Set(teamTasks.map(t => t.equipment)).size;
         doc.setFontSize(10); doc.setFont('helvetica', 'normal'); doc.setTextColor(100, 116, 139);

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { LiveCountryClock } from './LiveCountryClock';
 import { createPortal } from 'react-dom';
 import { Bell, Check, Trash2, X } from 'lucide-react';
 import type { Page, UserAccount } from '../types';
@@ -335,112 +336,94 @@ const Header: React.FC<{
     }
 
     return (
-        <header className="relative py-4 px-6 md:px-12 bg-black/40 backdrop-blur-xl border-b border-white/5">
-            <div className="max-w-[1920px] mx-auto flex justify-between items-center">
+        <header className="relative py-2.5 px-5 md:px-10 bg-[#040711]/90 backdrop-blur-xl border-b border-white/[0.06]">
+            <div className="max-w-[1920px] mx-auto flex justify-between items-center gap-4">
                 <button
                     onClick={() => setPage('landing')}
-                    className="group flex items-center gap-3 focus:outline-none"
+                    className="group flex items-center gap-2.5 focus:outline-none shrink-0"
                 >
-                    <div className="relative w-10 h-10 flex items-center justify-center">
+                    <div className="relative w-8 h-8 flex items-center justify-center">
                         <div className="absolute inset-0 bg-emerald-500/10 blur-md rounded-full group-hover:bg-emerald-500/20 transition-colors"></div>
-                        <svg className="relative w-7 h-7 text-emerald-400 group-hover:scale-110 transition-transform" viewBox="0 0 24 24" fill="currentColor">
+                        <svg className="relative w-6 h-6 text-emerald-400 group-hover:scale-110 transition-transform" viewBox="0 0 24 24" fill="currentColor">
                             <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" />
                         </svg>
                     </div>
-                    <span className="text-2xl font-black tracking-tighter text-white">
+                    <span className="text-xl font-black tracking-tighter text-white">
                         Planne<span className="text-emerald-400">X</span>
                     </span>
                 </button>
 
-                <div className="flex items-center gap-6">
-                    {isAuthenticated && !isInfoPage && !['admin_dashboard', 'project_hub', 'user_management'].includes(currentPage) && (
-                        <nav className="hidden xl:flex items-center bg-white/[0.03] border border-white/5 rounded-2xl p-1.5 backdrop-blur-md">
-                            {/* Icon-only Back button */}
-                            {onBack && (
-                                <button
-                                    onClick={onBack}
-                                    title="Retour"
-                                    className="w-9 h-9 flex items-center justify-center rounded-xl mr-1 text-slate-400 hover:text-white hover:bg-white/10 transition-all group"
-                                >
-                                    <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4 group-hover:-translate-x-0.5 transition-transform duration-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                                        <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
-                                    </svg>
-                                </button>
-                            )}
-                            <button
-                                onClick={() => setPage('live_navigation')}
-                                className={`px-6 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${currentPage === 'live_navigation' ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/20 mr-1' : 'text-slate-400 hover:text-slate-200 hover:bg-white/5 mr-1'}`}
-                            >
-                                Live Map & QR
-                            </button>
-                            <button
-                                onClick={() => setPage('data_management')}
-                                className={`px-6 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${currentPage === 'data_management' ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-500/20' : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'}`}
-                            >
-                                Base de Données
-                            </button>
-                        </nav>
+                <div className="flex items-center gap-2.5">
+                    {isAuthenticated && !isInfoPage && (
+                        <LiveCountryClock compact />
                     )}
-                    {/* Admin License Panel button — only visible to admin */}
+
+                    {isAuthenticated && !isInfoPage && !['admin_dashboard', 'project_hub', 'user_management', 'scheduling', 'planner', 'data_management', 'live_navigation'].includes(currentPage) && onBack && (
+                        <button
+                            onClick={onBack}
+                            title="Retour au projet"
+                            className="px-3.5 py-1.5 flex items-center gap-1.5 rounded-xl bg-white/[0.04] border border-white/10 text-[11px] font-bold text-slate-300 hover:text-white hover:bg-white/10 transition-all"
+                        >
+                            <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+                            </svg>
+                            <span>Retour Projet</span>
+                        </button>
+                    )}
+
+                    {/* Administration (Admin only) */}
                     {licenseSession?.isAdmin && (
                         <button
                             onClick={() => setPage('admin_license_panel')}
-                            style={{
-                                padding: '6px 14px', marginLeft: 8,
-                                background: currentPage === 'admin_license_panel' ? 'rgba(139,92,246,0.3)' : 'rgba(139,92,246,0.1)',
-                                border: '1px solid rgba(139,92,246,0.3)',
-                                borderRadius: 8, color: '#a78bfa',
-                                fontSize: 12, fontWeight: 600, cursor: 'pointer',
-                            }}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
+                                currentPage === 'admin_license_panel'
+                                    ? 'bg-violet-500/25 border-violet-400/50 text-violet-200'
+                                    : 'bg-violet-500/10 hover:bg-violet-500/20 border-violet-500/25 text-violet-300'
+                            }`}
+                            title="Panneau d'Administration & Licences"
                         >
-                            ⚙️ Admin Panel
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                <circle cx="12" cy="12" r="3" />
+                                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                            </svg>
+                            <span className="hidden sm:inline">Administration</span>
                         </button>
                     )}
-                    {/* Update System — full modal + progress overlay + header button */}
-                    {licenseSession && <UpdateSystem onGoHome={() => setPage('admin_dashboard')} />}
 
-                    {/* Home button — back to Portail de Contrôle */}
+                    {/* Update System */}
+                    {licenseSession && <UpdateSystem onGoHome={() => setPage('project_hub')} />}
+
+                    {/* Accueil — Project Hub */}
                     {licenseSession && (
                         <button
-                            onClick={() => setPage('admin_dashboard')}
-                            style={{
-                                padding: '8px 16px', marginLeft: 8,
-                                background: currentPage === 'admin_dashboard' ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.04)',
-                                border: '1px solid rgba(255,255,255,0.1)',
-                                borderRadius: 12, color: '#94a3b8',
-                                fontSize: 12, fontWeight: 700, cursor: 'pointer',
-                                transition: 'all 0.3s',
-                                display: 'flex', alignItems: 'center', gap: 6,
-                            }}
-                            onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = 'rgba(255,255,255,0.1)'; (e.currentTarget as HTMLElement).style.color = '#e2e8f0'; }}
-                            onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = currentPage === 'admin_dashboard' ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.04)'; (e.currentTarget as HTMLElement).style.color = '#94a3b8'; }}
-                            title="Return to Home"
+                            onClick={() => setPage('project_hub')}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
+                                currentPage === 'project_hub' || currentPage === 'admin_dashboard'
+                                    ? 'bg-white/10 border-white/20 text-white'
+                                    : 'bg-white/[0.04] hover:bg-white/10 border-white/10 text-slate-300 hover:text-white'
+                            }`}
+                            title="Retour au Project Hub"
                         >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><polyline points="9 22 9 12 15 12 15 22" />
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                                <polyline points="9 22 9 12 15 12 15 22" />
                             </svg>
-                            Home
+                            <span className="hidden sm:inline">Project Hub</span>
                         </button>
                     )}
 
-                    {/* Quit — opens confirmation modal */}
+                    {/* Quitter — Crisp SVG Power Icon (no broken Unicode glyph!) */}
                     {licenseSession && (
                         <button
                             onClick={handleQuitClick}
-                            style={{
-                                padding: '8px 16px', marginLeft: 8,
-                                background: 'rgba(239,68,68,0.08)',
-                                border: '1px solid rgba(239,68,68,0.2)',
-                                borderRadius: 12, color: '#f87171',
-                                fontSize: 12, fontWeight: 700, cursor: 'pointer',
-                                transition: 'all 0.3s',
-                                display: 'flex', alignItems: 'center', gap: 6,
-                            }}
-                            onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = 'rgba(239,68,68,0.18)'; (e.currentTarget as HTMLElement).style.boxShadow = '0 4px 16px rgba(239,68,68,0.2)'; }}
-                            onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'rgba(239,68,68,0.08)'; (e.currentTarget as HTMLElement).style.boxShadow = 'none'; }}
-                            title="Exit PlanneX"
+                            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 hover:border-red-400/45 text-red-300 hover:text-red-200 transition-all flex items-center gap-1.5"
+                            title="Quitter PlanneX"
                         >
-                            <span>⏻</span> Quit
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+                                <line x1="12" y1="2" x2="12" y2="12" />
+                            </svg>
+                            <span className="hidden sm:inline">Quitter</span>
                         </button>
                     )}
 
@@ -591,21 +574,36 @@ const Header: React.FC<{
                                 )}
                             </div>
 
-                            <div className="flex items-center gap-4 bg-slate-900/50 border border-slate-800 p-1.5 pr-4 rounded-full">
-                                {user?.picture ? (
-                                    <img src={user.picture} alt="" className="w-8 h-8 rounded-full object-cover border border-emerald-500/30" />
-                                ) : (
-                                    <div className="w-8 h-8 rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white font-bold text-xs shadow-lg shadow-emerald-500/20">
-                                        {(user?.firstName || user?.username)?.charAt(0).toUpperCase()}
+                            {(() => {
+                                const displayName =
+                                    user?.firstName ||
+                                    user?.username ||
+                                    (licenseSession as any)?.username ||
+                                    'Opérateur';
+                                const roleLabel =
+                                    user?.role === 'admin' || licenseSession?.isAdmin
+                                        ? 'Administrateur'
+                                        : user?.role || 'Planificateur';
+                                return (
+                                    <div className="flex items-center gap-2.5 bg-white/[0.04] border border-white/10 p-1 pr-3 rounded-full">
+                                        {user?.picture ? (
+                                            <img src={user.picture} alt="" className="w-7 h-7 rounded-full object-cover border border-emerald-500/40" />
+                                        ) : (
+                                            <div className="w-7 h-7 rounded-full bg-gradient-to-br from-emerald-500 to-cyan-600 flex items-center justify-center text-slate-950 font-black text-xs shadow-md shadow-emerald-500/20">
+                                                {displayName.charAt(0).toUpperCase()}
+                                            </div>
+                                        )}
+                                        <div className="hidden md:flex flex-col">
+                                            <span className="text-[9px] text-emerald-400/90 uppercase font-black tracking-wider leading-none mb-0.5">
+                                                {roleLabel}
+                                            </span>
+                                            <span className="text-xs text-slate-100 font-bold leading-none max-w-[120px] truncate">
+                                                {displayName}
+                                            </span>
+                                        </div>
                                     </div>
-                                )}
-                                <div className="flex flex-col">
-                                    <span className="text-[10px] text-slate-500 uppercase font-black tracking-widest leading-none mb-1">
-                                        {user?.role === 'admin' ? 'Système Admin' : user?.role}
-                                    </span>
-                                    <span className="text-sm text-slate-200 font-bold leading-none">{user?.firstName || user?.username}</span>
-                                </div>
-                            </div>
+                                );
+                            })()}
                         </>
                     ) : (
                         <button

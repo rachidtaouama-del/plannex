@@ -200,7 +200,7 @@ export const exportGanttByFamilyPDF = async (
     filter?: { start: Date, end: Date } | null,
     contentFilters?: { maintenanceType?: string[], discipline?: string[], manpower?: number }
 ): Promise<jsPDF> => {
-    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true });
     // ── Cover page ──
     drawGanttFamilyCoverPage(doc, results, parameters, title, filter);
     doc.addPage();

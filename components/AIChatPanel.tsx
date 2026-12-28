@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import type { CalculationResults, AppParameters } from '../types';
 import { getChatContextString, sendMessageToChat } from '../services/geminiService';
+import { useCopilotAuth, CopilotPasswordGateView } from './CopilotPasswordGate';
 
 interface AIChatPanelProps {
     isOpen: boolean;
@@ -63,7 +64,7 @@ const StatusIndicator: React.FC<{ status: ApiStatus }> = ({ status }) => {
 };
 
 
-export const AIChatPanel: React.FC<AIChatPanelProps> = ({ isOpen, onClose, results, parameters }) => {
+const AIChatPanelInner: React.FC<AIChatPanelProps> = ({ isOpen, onClose, results, parameters }) => {
     const [messages, setMessages] = useState<Message[]>([]);
     const [inputValue, setInputValue] = useState('');
     const [isLoading, setIsLoading] = useState(false);
@@ -277,4 +278,19 @@ export const AIChatPanel: React.FC<AIChatPanelProps> = ({ isOpen, onClose, resul
             </div>
         </div>
     );
+};
+
+export const AIChatPanel: React.FC<AIChatPanelProps> = (props) => {
+    const [isUnlocked] = useCopilotAuth();
+    if (!props.isOpen) return null;
+    if (!isUnlocked) {
+        return (
+            <div className="fixed inset-0 z-[200] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4" onClick={props.onClose}>
+                <div onClick={e => e.stopPropagation()} className="w-full max-w-md">
+                    <CopilotPasswordGateView onBack={props.onClose} compactModal />
+                </div>
+            </div>
+        );
+    }
+    return <AIChatPanelInner {...props} />;
 };

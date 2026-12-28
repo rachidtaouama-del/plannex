@@ -23,7 +23,7 @@ export const exportShiftWorkToPDF = async (
 ): Promise<jsPDF> => {
     return new Promise((resolve, reject) => {
         try {
-            const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
+            const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true });
             const pageWidth = doc.internal.pageSize.getWidth();
             const pageHeight = doc.internal.pageSize.getHeight();
             const margin = 20;

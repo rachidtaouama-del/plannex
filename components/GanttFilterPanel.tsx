@@ -185,8 +185,8 @@ export const GanttFilterPanel: React.FC<GanttFilterPanelProps> = ({
                                     </span>
                                 )}
                             </label>
-                            <div className={`rounded-xl transition-all ${sel.current.length > 0 ? 'ring-1' : ''}`}
-                                style={{ ringColor: sel.current.length > 0 ? `${sel.color}30` : 'transparent' }}
+                            <div className="rounded-xl transition-all"
+                                style={{ boxShadow: sel.current.length > 0 ? `0 0 0 1px ${sel.color}40` : 'none' }}
                             >
                                 <MultiSelectDropdown
                                     options={sel.options}

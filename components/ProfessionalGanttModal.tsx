@@ -230,38 +230,29 @@ export const ProfessionalGanttModal: React.FC<ProfessionalGanttModalProps> = ({
             >
                 {/* Logo + Title */}
                 <div className="flex items-center gap-2.5 flex-shrink-0">
-                    <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 to-fuchsia-600 flex items-center justify-center shadow-lg shadow-indigo-500/30">
-                        <svg className="w-3.5 h-3.5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+                    <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-500 to-cyan-500 flex items-center justify-center shadow-lg shadow-emerald-500/25">
+                        <svg className="w-4 h-4 text-slate-950" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.4" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
                     </div>
                     <input
                         type="text"
                         value={ganttTitle}
                         onChange={(e) => setGanttTitle(e.target.value)}
-                        className="bg-transparent border-0 text-[13px] font-black text-white focus:ring-0 w-56 placeholder:text-slate-600 outline-none hover:text-indigo-200 transition-colors"
+                        className="bg-transparent border-0 text-[13px] font-black text-white focus:ring-0 w-56 placeholder:text-slate-600 outline-none hover:text-emerald-200 transition-colors"
                         placeholder="Titre du Gantt..."
                     />
-                    {ganttVersion === 'premium' && (
-                        <span className="px-2 py-0.5 rounded-full bg-gradient-to-r from-fuchsia-600 to-indigo-600 text-[8px] font-black text-white uppercase tracking-[0.15em]">Premium</span>
-                    )}
-                </div>
-
-                {/* Divider */}
-                <div className="h-5 w-px bg-white/10 flex-shrink-0"></div>
-
-                {/* Status indicator */}
-                <div className="flex items-center gap-2 text-[9px] font-black uppercase tracking-widest text-slate-500 flex-shrink-0">
-                    <div className={`w-1.5 h-1.5 rounded-full animate-pulse ${ganttVersion === 'premium' ? 'bg-indigo-500' : 'bg-emerald-500'}`}></div>
-                    <span className="hidden sm:block">Engine</span>
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-[8.5px] font-black text-emerald-300 uppercase tracking-wider">
+                        {ganttVersion === 'premium' ? 'Pro' : 'Épuré'}
+                    </span>
                 </div>
 
                 {/* Divider */}
                 <div className="h-5 w-px bg-white/10 flex-shrink-0"></div>
 
                 {/* View mode switcher */}
-                <div className="flex items-center gap-1 p-0.5 bg-white/5 rounded-lg border border-white/5 flex-shrink-0">
+                <div className="flex items-center gap-1 p-0.5 bg-[#040814] rounded-xl border border-white/10 flex-shrink-0">
                     {(['global', 'range', 'batch'] as const).map(m => (
                         <button key={m} onClick={() => setViewMode(m)}
-                            className={`px-2.5 py-1.5 rounded-md text-[8.5px] font-black uppercase tracking-wider transition-all ${viewMode === m ? 'bg-indigo-600 text-white shadow' : 'text-slate-500 hover:text-slate-300'}`}>
+                            className={`px-3 py-1.5 rounded-lg text-[9.5px] font-black uppercase tracking-wider transition-all ${viewMode === m ? 'bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'}`}>
                             {m === 'global' ? 'Global' : m === 'range' ? 'Plage' : 'Batch'}
                         </button>
                     ))}
@@ -273,45 +264,46 @@ export const ProfessionalGanttModal: React.FC<ProfessionalGanttModalProps> = ({
                         type="text"
                         value={searchTerm}
                         onChange={(e) => setSearchTerm(e.target.value)}
-                        placeholder="Rechercher famille..."
-                        className="bg-white/5 border border-white/10 rounded-lg pl-7 pr-3 py-1.5 text-[10px] text-slate-300 placeholder-slate-600 outline-none focus:ring-1 focus:ring-indigo-500 w-44 transition-all"
+                        placeholder="Rechercher famille ou tâche..."
+                        className="bg-[#040814] border border-white/10 rounded-xl pl-7 pr-3 py-1.5 text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-emerald-500/50 w-48 transition-all"
                     />
-                    <svg className="w-3 h-3 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
+                    <svg className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
                 </div>
 
                 {/* Spacer */}
                 <div className="flex-1"></div>
 
                 {/* Sequence controls */}
-                <div className="flex items-center gap-1 px-3 py-1.5 bg-black/20 rounded-lg border border-white/5 flex-shrink-0">
-                    <span className="text-[8px] text-slate-500 font-bold uppercase tracking-widest mr-1">Séq.</span>
-                    <span className="text-white font-mono text-[10px] bg-indigo-600 px-1.5 rounded">{ganttCapabilities.nextAvailableNumber}</span>
+                <div className="flex items-center gap-1 px-3 py-1.5 bg-white/[0.03] rounded-xl border border-white/10 flex-shrink-0">
+                    <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider mr-1">Séq.</span>
+                    <span className="text-slate-950 font-mono text-[10px] font-black bg-cyan-400 px-1.5 rounded">{ganttCapabilities.nextAvailableNumber}</span>
                     <div className="h-4 w-px bg-white/10 mx-1"></div>
                     <button onClick={() => ganttRef.current?.handleBlockMove('up')} disabled={!ganttCapabilities.canMoveUp}
-                        className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white disabled:opacity-20 transition-all">
+                        className="p-1 rounded hover:bg-white/10 text-slate-300 hover:text-white disabled:opacity-20 transition-all" title="Monter la sélection">
                         <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M14.707 12.707a1 1 0 01-1.414 0L10 9.414l-3.293 3.293a1 1 0 01-1.414-1.414l4-4a1 1 0 011.414 0l4 4a1 1 0 010 1.414z" clipRule="evenodd" /></svg>
                     </button>
                     <button onClick={() => ganttRef.current?.handleBlockMove('down')} disabled={!ganttCapabilities.canMoveDown}
-                        className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white disabled:opacity-20 transition-all">
+                        className="p-1 rounded hover:bg-white/10 text-slate-300 hover:text-white disabled:opacity-20 transition-all" title="Descendre la sélection">
                         <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" /></svg>
                     </button>
                     <div className="h-4 w-px bg-white/10 mx-1"></div>
-                    <button onClick={() => ganttRef.current?.handleResetOrder()} className="text-[7.5px] font-black uppercase tracking-wider text-red-400 hover:text-red-300 px-1 transition-all">Reset</button>
+                    <button onClick={() => ganttRef.current?.handleResetOrder()} className="text-[8.5px] font-black uppercase tracking-wider text-red-400 hover:text-red-300 px-1 transition-all">Reset</button>
                 </div>
 
                 {/* Task count badge */}
-                <div className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-500/10 border border-indigo-500/20 rounded-lg flex-shrink-0 hidden md:flex">
-                    <span className="text-indigo-400 font-black text-[11px]">{taskCounts.visible}</span>
-                    <span className="text-[8px] text-slate-500 font-bold uppercase tracking-widest">/ {taskCounts.total}</span>
+                <div className="flex items-center gap-1 px-2.5 py-1.5 bg-emerald-500/10 border border-emerald-500/25 rounded-xl flex-shrink-0 hidden md:flex font-mono">
+                    <span className="text-emerald-300 font-black text-[11px]">{taskCounts.visible}</span>
+                    <span className="text-[9px] text-slate-400 font-bold">/ {taskCounts.total}</span>
                 </div>
 
                 {/* Settings toggle */}
                 <button
                     onClick={() => setDrawerOpen(!drawerOpen)}
-                    className={`w-9 h-9 flex items-center justify-center rounded-lg border transition-all flex-shrink-0 ${drawerOpen ? 'bg-indigo-600 border-indigo-500 text-white' : 'bg-white/5 border-white/10 text-slate-400 hover:text-white hover:bg-white/10'}`}
-                    title="Paramètres"
+                    className={`h-9 px-3 flex items-center gap-1.5 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all flex-shrink-0 ${drawerOpen ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200' : 'bg-white/[0.05] border-white/10 text-slate-300 hover:text-white hover:bg-white/10'}`}
+                    title="Options, Chemins Critiques & Design PDF"
                 >
-                    <svg className={`w-4 h-4 transition-transform duration-300 ${drawerOpen ? 'rotate-45' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" /></svg>
+                    <svg className={`w-3.5 h-3.5 transition-transform duration-300 ${drawerOpen ? 'rotate-45' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" /></svg>
+                    <span className="hidden xl:inline">Options</span>
                 </button>
 
                 <div className="h-5 w-px bg-white/10 flex-shrink-0"></div>
@@ -320,9 +312,9 @@ export const ProfessionalGanttModal: React.FC<ProfessionalGanttModalProps> = ({
                 <button
                     onClick={handleShare}
                     disabled={isProcessing || !navigator.share || viewMode === 'batch'}
-                    className="hidden sm:flex h-9 px-4 items-center gap-1.5 rounded-lg bg-white/5 border border-white/10 text-slate-200 font-black text-[9px] uppercase tracking-widest hover:bg-white/10 transition-all disabled:opacity-40 flex-shrink-0"
+                    className="hidden sm:flex h-9 px-3.5 items-center gap-1.5 rounded-xl bg-white/[0.05] border border-white/10 text-slate-200 font-black text-[10px] uppercase tracking-wider hover:bg-white/10 transition-all disabled:opacity-40 flex-shrink-0"
                 >
-                    {isSharing ? <div className="animate-spin w-3 h-3 border-2 border-indigo-500 border-t-transparent rounded-full" /> : <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" /></svg>}
+                    {isSharing ? <div className="animate-spin w-3 h-3 border-2 border-emerald-400 border-t-transparent rounded-full" /> : <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" /></svg>}
                     Partager
                 </button>
 
@@ -330,11 +322,10 @@ export const ProfessionalGanttModal: React.FC<ProfessionalGanttModalProps> = ({
                 <button
                     onClick={handleDownload}
                     disabled={isProcessing}
-                    className={`h-9 px-5 flex items-center gap-2 rounded-lg font-black text-[9px] uppercase tracking-widest transition-all shadow-lg relative overflow-hidden group flex-shrink-0 ${ganttVersion === 'premium' ? 'bg-gradient-to-r from-indigo-600 to-fuchsia-600 hover:from-indigo-500 hover:to-fuchsia-500' : 'bg-emerald-600 hover:bg-emerald-500'} text-white disabled:grayscale disabled:opacity-50`}
+                    className="h-9 px-4 flex items-center gap-2 rounded-xl font-black text-[10px] uppercase tracking-wider transition-all shadow-lg shadow-emerald-500/20 bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 disabled:grayscale disabled:opacity-50 flex-shrink-0"
                 >
-                    <div className="absolute inset-0 bg-white/10 opacity-0 group-hover:opacity-100 transition-opacity"></div>
-                    {isDownloading ? <div className="animate-spin w-3.5 h-3.5 border-2 border-white/40 border-t-white rounded-full" /> : <svg className="w-3.5 h-3.5 relative z-10" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a2 2 0 002 2h12a2 2 0 002-2v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>}
-                    <span className="relative z-10">{viewMode === 'batch' ? 'ZIP' : `Générer`}</span>
+                    {isDownloading ? <div className="animate-spin w-3.5 h-3.5 border-2 border-slate-950/40 border-t-slate-950 rounded-full" /> : <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.4" d="M4 16v1a2 2 0 002 2h12a2 2 0 002-2v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>}
+                    <span>{viewMode === 'batch' ? 'Exporter ZIP' : 'Exporter PDF'}</span>
                 </button>
 
                 {/* Close */}
@@ -417,7 +408,7 @@ export const ProfessionalGanttModal: React.FC<ProfessionalGanttModalProps> = ({
                         <div className="flex items-center gap-0 pt-2">
                             {(['options', 'critical', 'style'] as const).map(tab => (
                                 <button key={tab} onClick={() => setActiveTab(tab)}
-                                    className={`px-5 py-2.5 text-[9px] font-black uppercase tracking-[0.2em] transition-all border-b-2 ${activeTab === tab ? 'text-indigo-400 border-indigo-500' : 'text-slate-500 border-transparent hover:text-slate-300'}`}>
+                                    className={`px-5 py-2.5 text-[10px] font-black uppercase tracking-wider transition-all border-b-2 ${activeTab === tab ? 'text-emerald-400 border-emerald-400' : 'text-slate-400 border-transparent hover:text-slate-200'}`}>
                                     {tab === 'options' ? 'Options' : tab === 'critical' ? 'Chemins Critiques' : 'Design'}
                                 </button>
                             ))}

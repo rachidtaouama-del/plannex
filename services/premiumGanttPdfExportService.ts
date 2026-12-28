@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf';
 import type { CalculationResults, AppParameters, ScheduledTask, CustomCriticalPath } from '../types';
 import { generateSubTeamMap } from './schedulingService';
+import { drawProfessionalCoverPage } from './pdfCoverPageService';
 
 interface GanttItem {
     id: string;
@@ -216,7 +217,7 @@ export const exportPremiumGanttToPDF = async (
 
     const { sortedGroupNames, groupedItems, chartStart, chartEnd, allItems } = getPremiumGanttData(results, parameters, familyOrder, customCriticalPaths, isColdStopFlow, displayOptions, filter);
 
-    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true });
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
 
@@ -246,280 +247,37 @@ export const exportPremiumGanttToPDF = async (
     let pageNumber = 1;
     let isDetailedHeader = true;
 
-    // --- Cover Page (Cinematic Engineering Grade) ---
+    // --- Cover Page (Unified Corporate Light Theme matching Readiness / Dashboard / PDR / Costs) ---
     const drawCoverPage = () => {
-        const W = pageWidth;
-        const H = pageHeight;
-
-        // ── 1. FULL-BLEED DARK CANVAS ────────────────────────────────────────
-        doc.setFillColor(8, 12, 24);           // near-black navy
-        doc.rect(0, 0, W, H, 'F');
-
-        // ── 2. LARGE GEOMETRIC DIAGONAL BANDS (background texture) ───────────
-        // Faint diagonal stripe pattern (top-right quadrant)
-        const stripeColor: [number, number, number] = [16, 185, 129]; // emerald
-        doc.setDrawColor(...stripeColor);
-        doc.setLineWidth(0.3);
-        for (let i = 0; i <= 14; i++) {
-            const x0 = W * 0.55 + i * 12;
-            doc.setGState(new (doc as any).GState({ opacity: 0.06 + i * 0.005 }));
-            doc.line(x0, 0, x0 + H, H);
-        }
-        doc.setGState(new (doc as any).GState({ opacity: 1 }));
-
-        // ── 3. LEFT ACCENT PANEL (18mm wide, full height) ────────────────────
-        const panelW = 18;
-        doc.setFillColor(12, 18, 35);
-        doc.rect(0, 0, panelW, H, 'F');
-
-        // Accent gradient strip on panel right edge
-        const accentW = 3;
-        doc.setFillColor(...ACCENT);
-        doc.rect(panelW - accentW, 0, accentW, H * 0.65, 'F');
-        doc.setFillColor(59, 130, 246);        // blue-500
-        doc.rect(panelW - accentW, H * 0.65, accentW, H * 0.20, 'F');
-        doc.setFillColor(168, 85, 247);        // purple-500
-        doc.rect(panelW - accentW, H * 0.85, accentW, H * 0.15, 'F');
-
-        // Rotated "PLANNEX" sideways text in left panel
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(6);
-        doc.setTextColor(30, 45, 70);
-        doc.text('PLANNEX', panelW / 2, H / 2 + 20, {
-            align: 'center',
-            angle: 90
-        });
-
-        // ── 4. TOP BAR (full width, 22mm) ─────────────────────────────────────
-        const topBarH = 22;
-        doc.setFillColor(12, 18, 35);
-        doc.rect(panelW, 0, W - panelW, topBarH, 'F');
-
-        // Top accent line (emerald → blue gradient simulated by 2 rects)
-        doc.setFillColor(...ACCENT);
-        doc.rect(panelW, 0, (W - panelW) * 0.6, 2, 'F');
-        doc.setFillColor(59, 130, 246);
-        doc.rect(panelW + (W - panelW) * 0.6, 0, (W - panelW) * 0.4, 2, 'F');
-
-        // Logo mark — hexagonal icon
-        const logoX = panelW + 12;
-        const logoY = topBarH / 2;
-        doc.setFillColor(...ACCENT);
-        doc.circle(logoX, logoY, 5, 'F');
-        doc.setFillColor(8, 12, 24);
-        doc.circle(logoX, logoY, 3, 'F');
-        doc.setFillColor(...ACCENT);
-        doc.circle(logoX, logoY, 1.2, 'F');
-
-        // "PlanneX" wordmark
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(11);
-        doc.setTextColor(248, 250, 252);
-        doc.text('PlanneX', logoX + 8, logoY + 4);
-
-        // "Intelligence Engine" subtitle
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(6);
-        doc.setTextColor(...ACCENT);
-        doc.text('I N T E L L I G E N C E   E N G I N E', logoX + 8, logoY + 8.5);
-
-        // Top-right: document type badge
-        doc.setFillColor(...ACCENT);
-        const badgeW = 54;
-        doc.roundedRect(W - 14 - badgeW, 5, badgeW, 12, 2, 2, 'F');
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(7);
-        doc.setTextColor(8, 12, 24);
-        doc.text('RAPPORT GANTT OFFICIEL', W - 14 - badgeW / 2, 13, { align: 'center' });
-
-        // ── 5. CATEGORY TAG LINE ───────────────────────────────────────────────
-        const tagY = topBarH + 18;
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(7);
-        doc.setTextColor(...ACCENT);
-        doc.text('PLANIFICATION & ORDONNANCEMENT  /  VISUALISATION DES OPERATIONS', panelW + 14, tagY);
-
-        // Thin underline
-        doc.setDrawColor(...ACCENT);
-        doc.setLineWidth(0.4);
-        doc.line(panelW + 14, tagY + 2, panelW + 14 + 115, tagY + 2);
-
-        // ── 6. MEGA TITLE ─────────────────────────────────────────────────────
-        const titleY = tagY + 22;
-        const titleText = title.toUpperCase()
-            .replace(/[éèêë]/g, 'E').replace(/[àâ]/g, 'A').replace(/[îï]/g, 'I')
-            .replace(/[ùû]/g, 'U').replace(/ç/g, 'C').replace(/[ôö]/g, 'O')
-            .replace(/œ/g, 'OE').replace(/'/g, "'").replace(/['']/g, "'").replace(/—/g, '-');
-
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(34);
-        doc.setTextColor(248, 250, 252);
-        const titleLines = doc.splitTextToSize(titleText, W * 0.58 - panelW - 14);
-        doc.text(titleLines, panelW + 14, titleY);
-
-        // Thick accent underline
-        const titleBlockH = titleLines.length * 14;
-        const ulY = titleY + titleBlockH - 2;
-        doc.setFillColor(...ACCENT);
-        doc.rect(panelW + 14, ulY, 50, 2.5, 'F');
-        doc.setFillColor(30, 41, 59);
-        doc.rect(panelW + 68, ulY, W - panelW - 28 - 58, 0.5, 'F');
-
-        // ── 7. PERIOD BLOCK ───────────────────────────────────────────────────
-        const periodY = ulY + 14;
+        const assetTasks = allItems.filter(i => !i.isChronology && !i.isCriticalPath);
+        const totalTasks = assetTasks.length;
+        const totalFamilies = sortedGroupNames.filter(g => g !== 'CHRONOLOGIE' && g !== 'CHEMINS CRITIQUES').length;
+        const totalDisciplines = new Set(assetTasks.map(i => i.discipline)).size;
+        const totalManHours = assetTasks.reduce((sum, i) => sum + i.manHours, 0);
+        const durH = Math.max(0, (chartEnd - chartStart) / 3600000);
+        const durDays = Math.floor(durH / 24);
+        const durRemH = Math.round(durH % 24);
+        const durLabel = durDays > 0 ? `${durDays}j ${durRemH}h (${durH.toFixed(0)}h)` : `${durH.toFixed(0)}h`;
         const periodText = filter
             ? `Plage : ${formatCompactDate(filter.start)} au ${formatCompactDate(filter.end)}`
-            : `Periode : ${formatCompactDate(new Date(parameters.shutdownStart))} au ${formatCompactDate(new Date(parameters.shutdownEnd))}`;
+            : `${formatCompactDate(new Date(parameters.shutdownStart))} au ${formatCompactDate(new Date(parameters.shutdownEnd))}`;
 
-        doc.setFillColor(15, 23, 42);
-        doc.roundedRect(panelW + 14, periodY - 6, 130, 11, 2, 2, 'F');
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8.5);
-        doc.setTextColor(148, 163, 184);
-        doc.text(periodText, panelW + 19, periodY + 1.5);
-
-        // ── 8. KPI STRIP (4 cards in a row, right side) ───────────────────────
-        const totalTasks = allItems.filter(i => !i.isChronology && !i.isCriticalPath).length;
-        const totalFamilies = sortedGroupNames.filter(g => g !== 'CHRONOLOGIE' && g !== 'CHEMINS CRITIQUES').length;
-        const totalDisciplines = new Set(allItems.filter(i => !i.isChronology && !i.isCriticalPath).map(i => i.discipline)).size;
-        const totalManHours = allItems.filter(i => !i.isChronology && !i.isCriticalPath).reduce((sum, i) => sum + i.manHours, 0);
-        const durationH = ((chartEnd - chartStart) / 3600000).toFixed(0);
-
-        const kpis = [
-            { label: 'TACHES', value: String(totalTasks), color: ACCENT as [number, number, number] },
-            { label: 'FAMILLES', value: String(totalFamilies), color: [59, 130, 246] as [number, number, number] },
-            { label: 'DISCIPLINES', value: String(totalDisciplines), color: [168, 85, 247] as [number, number, number] },
-            { label: 'CHARGE H-H', value: `${totalManHours.toFixed(0)}`, color: [249, 115, 22] as [number, number, number] },
-            { label: 'DUREE (H)', value: durationH, color: [239, 68, 68] as [number, number, number] },
-        ];
-
-        const kpiAreaX = W * 0.60;
-        const kpiAreaW = W - kpiAreaX - 14;
-        const kpiCardW = kpiAreaW / kpis.length - 2;
-        const kpiY = topBarH + 12;
-        const kpiH = 36;
-
-        kpis.forEach((kpi, i) => {
-            const cx = kpiAreaX + i * (kpiCardW + 2.5);
-
-            // Card bg
-            doc.setFillColor(15, 23, 42);
-            doc.roundedRect(cx, kpiY, kpiCardW, kpiH, 2, 2, 'F');
-
-            // Top color bar
-            doc.setFillColor(...kpi.color);
-            doc.rect(cx, kpiY, kpiCardW, 2, 'F');
-
-            // Value
-            doc.setFont('helvetica', 'bold');
-            doc.setFontSize(14);
-            doc.setTextColor(248, 250, 252);
-            doc.text(kpi.value, cx + kpiCardW / 2, kpiY + 18, { align: 'center' });
-
-            // Label
-            doc.setFont('helvetica', 'bold');
-            doc.setFontSize(5.5);
-            doc.setTextColor(...kpi.color);
-            doc.text(kpi.label, cx + kpiCardW / 2, kpiY + 26, { align: 'center' });
+        drawProfessionalCoverPage(doc, {
+            title: title.toUpperCase(),
+            category: 'PLANIFICATION & ORDONNANCEMENT',
+            subcategory: 'GANTT OFFICIEL',
+            description: `Chronologie globale des interventions et jalons critiques (${periodText})`,
+            accentColor: [16, 185, 129],
+            classification: 'USAGE INTERNE',
+            meta: [
+                { label: 'Taches planifiees', value: String(totalTasks) },
+                { label: 'Familles / Disciplines', value: `${totalFamilies} famille(s) / ${totalDisciplines} discipline(s)` },
+                { label: 'Charge totale', value: `${Math.round(totalManHours).toLocaleString('fr-FR').replace(/[\u00A0\u202F]/g, ' ')} H-H` },
+                { label: 'Duree de la fenetre', value: durLabel },
+                { label: 'Mode d affichage', value: filter ? 'Plage filtree' : 'Vue globale complete' },
+                { label: 'Format', value: 'A3 Paysage - PlanneX' },
+            ],
         });
-
-        // ── 9. DIVIDER SECTION HEADER ─────────────────────────────────────────
-        const secY = Math.max(periodY + 20, titleY + titleBlockH + 50);
-        doc.setFillColor(15, 23, 42);
-        doc.rect(panelW, secY - 1, W - panelW, 14, 'F');
-        doc.setFillColor(...ACCENT);
-        doc.rect(panelW, secY - 1, 3, 14, 'F');
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(7);
-        doc.setTextColor(...ACCENT);
-        doc.text('INFORMATIONS DU PROJET', panelW + 10, secY + 7);
-
-        // ── 10. METADATA GRID (2-column) ──────────────────────────────────────
-        const today = new Date();
-        const genDate = `${today.getDate().toString().padStart(2, '0')}/${(today.getMonth() + 1).toString().padStart(2, '0')}/${today.getFullYear()}`;
-
-        const metaRows = [
-            { label: 'Generated', value: genDate },
-            { label: 'Classification', value: 'USAGE INTERNE' },
-            { label: 'Software', value: 'PlanneX Intelligence Engine' },
-            { label: 'Version', value: 'v4.0 - Premium Edition' },
-            { label: 'Format', value: 'A3 Paysage — jsPDF Render' },
-            { label: 'Mode', value: filter ? 'Plage Filtree' : 'Vue Globale' },
-        ];
-
-        const metaStartY = secY + 16;
-        const colW = (W - panelW - 28) / 2;
-        const rowH = 10;
-
-        metaRows.forEach((row, i) => {
-            const col = i % 2;
-            const rowIdx = Math.floor(i / 2);
-            const mx = panelW + 14 + col * (colW + 4);
-            const my = metaStartY + rowIdx * rowH;
-
-            // Row bg alternate
-            if (rowIdx % 2 === 0) {
-                doc.setFillColor(12, 18, 35);
-                doc.rect(mx - 2, my - 5, colW, rowH, 'F');
-            }
-
-            doc.setFont('helvetica', 'bold');
-            doc.setFontSize(6.5);
-            doc.setTextColor(100, 116, 139);
-            doc.text(row.label.toUpperCase(), mx + 2, my);
-
-            doc.setFont('helvetica', 'normal');
-            doc.setFontSize(7);
-            doc.setTextColor(203, 213, 225);
-            doc.text(row.value, mx + 38, my);
-        });
-
-        // ── 11. BOTTOM STATUS CAPSULES ────────────────────────────────────────
-        const bottomBarY = H - 22;
-        doc.setFillColor(12, 18, 35);
-        doc.rect(panelW, bottomBarY, W - panelW, 22, 'F');
-
-        // Thin top separator
-        doc.setDrawColor(30, 41, 59);
-        doc.setLineWidth(0.3);
-        doc.line(panelW, bottomBarY, W, bottomBarY);
-
-        const capsules = [
-            { text: 'SYSTEME PLANNEX', color: ACCENT as [number, number, number] },
-            { text: 'RAPPORT OFFICIEL', color: [59, 130, 246] as [number, number, number] },
-            { text: 'CONFIDENTIEL', color: [168, 85, 247] as [number, number, number] },
-        ];
-        let capsX = panelW + 14;
-        capsules.forEach(cap => {
-            const tw = doc.getTextWidth(cap.text) + 10;
-            doc.setFillColor(cap.color[0] * 0.15 | 0, cap.color[1] * 0.15 | 0, cap.color[2] * 0.15 | 0);
-            doc.roundedRect(capsX, bottomBarY + 5, tw, 8, 1.5, 1.5, 'F');
-            doc.setDrawColor(...cap.color);
-            doc.setLineWidth(0.3);
-            doc.roundedRect(capsX, bottomBarY + 5, tw, 8, 1.5, 1.5, 'S');
-            doc.setFont('helvetica', 'bold');
-            doc.setFontSize(5.5);
-            doc.setTextColor(...cap.color);
-            doc.text(cap.text, capsX + tw / 2, bottomBarY + 10.5, { align: 'center' });
-            capsX += tw + 4;
-        });
-
-        // Right: page label
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(7);
-        doc.setTextColor(51, 65, 85);
-        doc.text('PAGE DE COUVERTURE', W - 14, bottomBarY + 11, { align: 'right' });
-
-        // ── 12. DECORATIVE CORNER MARKS ───────────────────────────────────────
-        const cmSize = 5;
-        doc.setDrawColor(...ACCENT);
-        doc.setLineWidth(0.5);
-        // Top-left (after panel)
-        doc.line(panelW + 8, topBarH + 4, panelW + 8 + cmSize, topBarH + 4);
-        doc.line(panelW + 8, topBarH + 4, panelW + 8, topBarH + 4 + cmSize);
-        // Bottom-right
-        doc.line(W - 14, bottomBarY - 8, W - 14 - cmSize, bottomBarY - 8);
-        doc.line(W - 14, bottomBarY - 8, W - 14, bottomBarY - 8 - cmSize);
     };
 
 
@@ -792,11 +550,10 @@ export const exportPremiumGanttToPDF = async (
 
     // === Render ===
 
-    // 1. Cover page
+    // 1. Cover page (drawProfessionalCoverPage already adds a fresh page for content)
     drawCoverPage();
 
     // 2. Gantt pages
-    doc.addPage();
     pageNumber++;
     drawPageHeader();
     currentY = drawTimelineHeader(currentY);

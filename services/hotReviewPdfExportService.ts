@@ -542,7 +542,7 @@ export const exportHotReviewToPDF = async (
     familyOrder: string[],
     isColdStopFlow: boolean
 ): Promise<jsPDF> => {
-    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true });
     const margin = 20;
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();

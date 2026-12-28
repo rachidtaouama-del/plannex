@@ -1,5 +1,6 @@
 
 import type { RawTask, Task, AppParameters, CalculationResults, ScheduledTask, SchedulingTaskData, DataHealthIssue, EvaluationData, TaskStatus, CompanyCost, CostHubEntry, ScaffoldingRecord, HandlingRecord, PermitRecord, SimopsRecord } from '../types';
+import { buildContinuous24HBlocks, getRotationTeamCount } from './teamAvailabilityEngine';
 
 const toDateTimeLocal = (date: Date): string => {
     if (!date || isNaN(date.getTime())) return '';
@@ -118,7 +119,10 @@ export const computeTaskCosts = (
             const hubEntry = costHubLookup(costHubMap, String(task.COMPANY || '').trim(), task['POSTE NUMBER'] ?? '');
             const hubPriceU = hubEntry?.priceU || 0;
             const isHH = String(hubEntry?.costType || '').toUpperCase().trim() === 'HH';
-            taskCost = ((isHH ? parseLocaleNumber(task['Heures-Homme']) : qty) * hubPriceU) + additionalCost;
+            const effectiveHH = parseLocaleNumber(task['Heures-Homme']) > 0
+                ? parseLocaleNumber(task['Heures-Homme'])
+                : parseLocaleNumber(task.DUREE) * Math.max(1, parseLocaleNumber(task.EFFECTIF) || 1);
+            taskCost = ((isHH ? effectiveHH : qty) * hubPriceU) + additionalCost;
         } else if (parseLocaleNumber(task['MANUAL PRICE']) > 0) {
             taskCost = parseLocaleNumber(task['MANUAL PRICE']);
         } else if (parseLocaleNumber(task['TASK_COST']) > 0) {
@@ -558,7 +562,13 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                         "GLOBAL TASKS": mapMappings['GLOBAL TASKS'] ? String(row[mapMappings['GLOBAL TASKS']] || '').trim() : '',
                         "Type de Maintenance": mapMappings['Type de Maintenance'] ? String(row[mapMappings['Type de Maintenance']] || '').trim() : '',
                         EFFECTIF: mapMappings.EFFECTIF ? parseLocaleNumber(row[mapMappings.EFFECTIF]) : 1,
-                        "Heures-Homme": mapMappings['Heures-Homme'] ? parseLocaleNumber(row[mapMappings['Heures-Homme']]) : 0,
+                        "Heures-Homme": (() => {
+                            const parsedHH = mapMappings['Heures-Homme'] ? parseLocaleNumber(row[mapMappings['Heures-Homme']]) : 0;
+                            if (parsedHH > 0) return parsedHH;
+                            const d = mapMappings.DUREE ? parseLocaleNumber(row[mapMappings.DUREE]) : 0;
+                            const e = mapMappings.EFFECTIF ? Math.max(1, parseLocaleNumber(row[mapMappings.EFFECTIF]) || 1) : 1;
+                            return parseFloat((d * e).toFixed(2));
+                        })(),
                         OT: mapMappings.OT ? String(row[mapMappings.OT] || '').trim() : '',
                         AVIS: mapMappings.AVIS ? String(row[mapMappings.AVIS] || '').trim() : '',
                         ZONE: mapMappings.ZONE ? String(row[mapMappings.ZONE] || '').trim() : '',
@@ -626,6 +636,39 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                 if (isProgressFile) {
                     const progressJson: any[] = XLSX.utils.sheet_to_json(worksheet, { defval: null });
 
+                    // Parse dedicated "Rotations & Shifts" sheet if present (lossless restoration of 24H rotations & Regular daily blocks)
+                    const shiftsByTaskId = new Map<number, Array<{ shiftIndex: number; slotIndex?: number; teamType: string; startTime: Date; endTime: Date; durationH: number; manpower: number }>>();
+                    const rotationsSheetName = workbook.SheetNames.find(
+                        (name: string) => name.toLowerCase().includes('rotation') || name.toLowerCase().includes('shift')
+                    );
+                    if (rotationsSheetName) {
+                        const rotRows: any[] = XLSX.utils.sheet_to_json(workbook.Sheets[rotationsSheetName], { defval: null });
+                        rotRows.forEach(r => {
+                            const tidRaw = r['Task ID'] ?? r['taskId'] ?? r['ID'];
+                            const teamName = String(r['Équipe'] ?? r['Equipe'] ?? r['teamType'] ?? '').trim();
+                            const startRaw = r['Début'] ?? r['Debut'] ?? r['startTime'];
+                            const endRaw = r['Fin'] ?? r['endTime'];
+                            if (tidRaw === null || tidRaw === '' || !teamName || !startRaw || !endRaw) return;
+                            const tid = Number(tidRaw);
+                            const st = new Date(startRaw);
+                            const en = new Date(endRaw);
+                            if (isNaN(tid) || isNaN(st.getTime()) || isNaN(en.getTime())) return;
+                            if (!shiftsByTaskId.has(tid)) shiftsByTaskId.set(tid, []);
+                            const durH = parseLocaleNumber(r['Durée (h)'] ?? r['Duree (h)'] ?? r['durationH']) || ((en.getTime() - st.getTime()) / 3_600_000);
+                            const slotRaw = r['Slot'] ?? r['slotIndex'];
+                            shiftsByTaskId.get(tid)!.push({
+                                shiftIndex: Number(r['Shift #'] ?? r['shiftIndex']) || (shiftsByTaskId.get(tid)!.length + 1),
+                                ...(slotRaw !== null && slotRaw !== '' && !isNaN(Number(slotRaw)) ? { slotIndex: Number(slotRaw) } : {}),
+                                teamType: teamName,
+                                startTime: st,
+                                endTime: en,
+                                durationH: durH,
+                                manpower: parseLocaleNumber(r['Effectif'] ?? r['manpower']) || 1,
+                            });
+                        });
+                        shiftsByTaskId.forEach(list => list.sort((a, b) => a.shiftIndex - b.shiftIndex));
+                    }
+
                     let detectedStartDate: Date | null = null;
                     let detectedEndDate: Date | null = null;
                     const seenOTsForCosting = new Set<string>();
@@ -645,16 +688,56 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                             ? row.predecessor.split(',').map(Number).filter((id: number) => !isNaN(id))
                             : Array.isArray(row.predecessor) ? row.predecessor : [];
 
+                        const taskId = row.id ?? index;
+                        const rawDuree = parseLocaleNumber(row.DUREE);
+                        const rawEffectif = parseLocaleNumber(row.EFFECTIF);
+                        const rawHH = parseLocaleNumber(row["Heures-Homme"]);
+                        const rawMaxHour = row["MAX HOUR"] !== null && row["MAX HOUR"] !== '' ? parseLocaleNumber(row["MAX HOUR"]) : null;
+                        const rawMode = String(row.mode ?? row.Mode ?? '').trim().toUpperCase();
+                        const resolvedMode: '24H' | 'SHIFT' | undefined = rawMode === '24H' ? '24H' : rawMode === 'SHIFT' ? 'SHIFT' : undefined;
+                        const isSched = String(row.isScheduled).toUpperCase() === 'TRUE';
+                        const validStart = startDate && !isNaN(startDate.getTime()) ? startDate : null;
+                        const validEnd = endDate && !isNaN(endDate.getTime()) ? endDate : null;
+                        const baseTeamName = row["TYPE D'EQUIPE"] ? String(row["TYPE D'EQUIPE"]).trim() : null;
+
+                        // Restore exact shiftAssignments (1: Rotations & Shifts sheet -> 2: JSON column -> 3: smart legacy 24H fallback)
+                        let restoredShifts = shiftsByTaskId.get(taskId);
+                        if ((!restoredShifts || restoredShifts.length === 0) && typeof row.shiftAssignments === 'string' && row.shiftAssignments.trim().startsWith('[')) {
+                            try {
+                                const parsed = JSON.parse(row.shiftAssignments);
+                                if (Array.isArray(parsed) && parsed.length > 0) {
+                                    restoredShifts = parsed.map((s: any, sIdx: number) => ({
+                                        shiftIndex: Number(s.shiftIndex) || (sIdx + 1),
+                                        ...(s.slotIndex !== undefined ? { slotIndex: Number(s.slotIndex) } : {}),
+                                        teamType: String(s.teamType || baseTeamName || 'Équipe 1'),
+                                        startTime: new Date(s.startTime),
+                                        endTime: new Date(s.endTime),
+                                        durationH: Number(s.durationH) || 12,
+                                        manpower: Number(s.manpower) || rawEffectif || 1,
+                                    }));
+                                }
+                            } catch { /* ignore malformed JSON */ }
+                        }
+                        if ((!restoredShifts || restoredShifts.length === 0) && isSched && resolvedMode === '24H' && validStart && rawMaxHour && rawMaxHour > 0 && rawMaxHour < 24 && rawDuree > rawMaxHour) {
+                            // Smart fallback for legacy progress exports that lacked the Rotations & Shifts sheet
+                            const slotCount = getRotationTeamCount(rawMaxHour);
+                            const primaryName = baseTeamName || 'Équipe A';
+                            const slotNames = Array.from({ length: slotCount }, (_, idx) =>
+                                idx === 0 ? primaryName : (slotCount === 2 ? `${primaryName} (Relève)` : `${primaryName} (Relève ${idx})`)
+                            );
+                            restoredShifts = buildContinuous24HBlocks(validStart, rawDuree, rawMaxHour, rawEffectif || 1, slotNames);
+                        }
+
                         const task: SchedulingTaskData = {
-                            id: row.id ?? index,
-                            DUREE: parseLocaleNumber(row.DUREE),
+                            id: taskId,
+                            DUREE: rawDuree,
                             DISCIPLINE: String(row.DISCIPLINE || '').trim(),
                             "Nom Equipement": String(row["Nom Equipement"] || '').trim(),
                             FAMILLE: String(row.FAMILLE || '').trim(),
                             "GLOBAL TASKS": String(row["GLOBAL TASKS"] || '').trim(),
                             "Type de Maintenance": String(row["Type de Maintenance"] || ''),
-                            EFFECTIF: parseLocaleNumber(row.EFFECTIF),
-                            "Heures-Homme": parseLocaleNumber(row["Heures-Homme"]),
+                            EFFECTIF: rawEffectif,
+                            "Heures-Homme": rawHH > 0 ? rawHH : (rawDuree * (rawEffectif || 1)),
                             Préparatifs: String(row.Préparatifs || ''),
                             "Préparatifs Readiness": parseBooleanLike(row["Préparatifs Readiness"]),
                             AVIS: row.AVIS ?? '',
@@ -680,14 +763,17 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                             "ADRPT Required": parseBooleanLike(row["ADRPT Required"]),
                             "ADRPT Readiness": parseBooleanLike(row["ADRPT Readiness"]),
                             sequenceOrder: row.sequenceOrder ?? index,
-                            isScheduled: String(row.isScheduled).toUpperCase() === 'TRUE',
+                            isScheduled: isSched,
                             isKeyEvent: String(row.isKeyEvent).toUpperCase() === 'TRUE',
-                            "START DATE": startDate && !isNaN(startDate.getTime()) ? startDate : null,
-                            "END DATE": endDate && !isNaN(endDate.getTime()) ? endDate : null,
+                            "START DATE": validStart,
+                            "END DATE": validEnd,
                             DAY: row.DAY ?? null,
-                            "TYPE D'EQUIPE": row["TYPE D'EQUIPE"] ?? null,
+                            "TYPE D'EQUIPE": baseTeamName,
                             "EQUIPE NUMBER": row["EQUIPE NUMBER"] ?? null,
-                            "MAX HOUR": row["MAX HOUR"] ?? null,
+                            "MAX HOUR": rawMaxHour,
+                            mode: resolvedMode,
+                            calendarId: row.calendarId ? String(row.calendarId).trim() : undefined,
+                            shiftAssignments: restoredShifts && restoredShifts.length > 0 ? restoredShifts : undefined,
                             predecessor: predecessorIds,
                             predecessorsByName: typeof row.predecessorsByName === 'string' ? row.predecessorsByName.split(';') : [],
                             successorsByName: typeof row.successorsByName === 'string' ? row.successorsByName.split(';') : [],
@@ -885,7 +971,7 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                     { prop: 'GLOBAL TASKS', names: ['global tasks', 'action', 'tâche'], required: true },
                     { prop: 'Type de Maintenance', names: ['type de maintenance'], required: false },
                     { prop: 'EFFECTIF', names: ['effectif', 'nb pers'], required: true },
-                    { prop: 'Heures-Homme', names: ['heures-homme', 'charge hh', 'h-h', 'man hours'], required: true },
+                    { prop: 'Heures-Homme', names: ['heures-homme', 'charge hh', 'h-h', 'man hours'], required: false },
                     { prop: 'Préparatifs', names: ['preparatifs', 'préparatifs'], required: false },
                     { prop: 'Préparatifs Readiness', names: ['preparatifs readiness', 'préparatifs readiness'], required: false },
                     { prop: 'AVIS', names: ['avis', 'notification'], required: false },
@@ -977,7 +1063,11 @@ export const parseSchedulingFile = (file: File): { promise: Promise<ParseResult>
                         "GLOBAL TASKS": String(row[mappings['GLOBAL TASKS']] || '').trim(),
                         "Type de Maintenance": mappings['Type de Maintenance'] ? String(row[mappings['Type de Maintenance']] || '').trim() : '',
                         EFFECTIF: Math.max(1, Math.round(parseLocaleNumber(row[mappings['EFFECTIF']]))),
-                        "Heures-Homme": parseLocaleNumber(row[mappings['Heures-Homme']]),
+                        "Heures-Homme": (() => {
+                            const eff = Math.max(1, Math.round(parseLocaleNumber(row[mappings['EFFECTIF']])));
+                            const parsedHH = mappings['Heures-Homme'] ? parseLocaleNumber(row[mappings['Heures-Homme']]) : 0;
+                            return parsedHH > 0 ? parsedHH : parseFloat((duration * eff).toFixed(2));
+                        })(),
                         Préparatifs: mappings['Préparatifs'] ? String(row[mappings['Préparatifs']] || '').trim() : '',
                         AVIS: avisVal != null ? (typeof avisVal === 'string' ? avisVal.trim() : avisVal) : '',
                         OT: otVal != null ? (typeof otVal === 'string' ? otVal.trim() : otVal) : '',

@@ -1,7 +1,7 @@
 
 
 import React, { useState, useMemo, useEffect } from 'react';
-import type { CalculationResults, AppParameters, EvaluationData, EvaluatedTaskData, SupplementaryTask, TaskStatus, ScheduledTask, NonCompletionDetails, SlippageDetails, GlobalSlippageEvent, ReportData, EvaluationKpis, TeamDetail, ChronologyEvent, EventDetail } from '../types';
+import type { CalculationResults, AppParameters, EvaluationData, EvaluatedTaskData, SupplementaryTask, TaskStatus, ScheduledTask, NonCompletionDetails, SlippageDetails, GlobalSlippageEvent, ReportData, ReportPages, EvaluationKpis, TeamDetail, ChronologyEvent, EventDetail, UserAccount } from '../types';
 import { ChronologyGanttChart } from './previews/ChronologyGanttChart';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip as RechartsTooltip, BarChart, Bar, XAxis, YAxis, CartesianGrid, Legend, RadarChart, Radar, PolarGrid, PolarAngleAxis, PolarRadiusAxis, AreaChart, Area, Tooltip } from 'recharts';
 import { exportToPDF } from '../services/pdfExportService';
@@ -338,7 +338,7 @@ const AddTaskModal: React.FC<{
             id: isEditing && taskToEdit ? taskToEdit.id : crypto.randomUUID(),
             action,
             equipment,
-            maintenanceType,
+            maintenanceType: maintenanceType as 'Préventive' | 'Corrective',
             teamDetails,
             totalManHours,
             duration,

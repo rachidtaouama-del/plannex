@@ -136,7 +136,7 @@ export const PlanningExportModal: React.FC<PlanningExportModalProps> = ({
     const uniqueDisciplines = useMemo(() => {
         const discs = new Set<string>();
         results.scheduledTasks.forEach(t => {
-            const disc = t.team.split(' ')[0] || t.team;
+            const disc = (t.discipline || (t.team ? t.team.split(' ')[0] : '') || '').trim();
             if (disc) discs.add(disc);
         });
         return Array.from(discs).sort();
@@ -149,6 +149,16 @@ export const PlanningExportModal: React.FC<PlanningExportModalProps> = ({
         if (numbers.length === 0) return 1;
         return Math.max(...numbers) + 1;
     }, [orderInputs]);
+
+    const liveStats = useMemo(() => {
+        const scheduled = results.scheduledTasks || [];
+        const totalHH = scheduled.reduce((s, t) => s + (t.manHours || t.duration * t.manpower || 0), 0);
+        return {
+            tasks: scheduled.length,
+            hh: Math.round(totalHH),
+            families: localFamilyOrder.length,
+        };
+    }, [results.scheduledTasks, localFamilyOrder.length]);
 
     if (!isOpen) return null;
 
@@ -538,237 +548,266 @@ export const PlanningExportModal: React.FC<PlanningExportModalProps> = ({
                 data={previewData}
                 selectedColumns={AVAILABLE_COLUMNS.filter(col => selectedColumnKeys.includes(col.key))}
             />
-            <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex justify-center items-center z-50 p-4">
-                <style>{`
-                  .red-scrollbar::-webkit-scrollbar { width: 8px; }
-                  .red-scrollbar::-webkit-scrollbar-track { background: transparent; }
-                  .red-scrollbar::-webkit-scrollbar-thumb { background-color: #3b82f6; border-radius: 20px; border: 2px solid #1e293b; }
-                  .red-scrollbar::-webkit-scrollbar-thumb:hover { background-color: #2563eb; }
-                  .red-scrollbar { scrollbar-width: thin; scrollbar-color: #3b82f6 transparent; }
-              `}</style>
-                <div className="bg-gradient-to-br from-slate-900 to-slate-800 rounded-2xl shadow-2xl w-full max-w-5xl max-h-[95vh] border border-slate-700/50 flex flex-col overflow-hidden ring-1 ring-white/10" onClick={e => e.stopPropagation()}>
-                    <header className="flex justify-between items-center px-6 py-5 border-b border-slate-700/50 bg-slate-900/50 flex-shrink-0">
+            <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex justify-center items-center z-[130] p-3 sm:p-4">
+                <div
+                    className="bg-[#070e20] rounded-3xl shadow-2xl w-full max-w-5xl max-h-[94vh] border border-white/10 flex flex-col overflow-hidden"
+                    onClick={e => e.stopPropagation()}
+                >
+                    <div className="h-1 w-full bg-gradient-to-r from-emerald-500 via-cyan-400 to-blue-500 shrink-0" />
+
+                    {/* Compact 1-Line Obsidian Tactical Header */}
+                    <header className="flex flex-wrap justify-between items-center gap-3 px-6 py-3.5 border-b border-white/[0.07] bg-[#0a1226] shrink-0">
                         <div className="flex items-center gap-3">
-                            <div className="p-2 bg-blue-500/20 rounded-lg">
-                                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-blue-400"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /><polyline points="10 9 9 9 8 9" /></svg>
+                            <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 flex items-center justify-center shrink-0">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /></svg>
                             </div>
                             <div>
-                                <h2 className="text-xl font-black text-white tracking-wide">Exporter le Planning par Famille</h2>
-                                <p className="text-sm text-slate-400">Configurez et générez un rapport PDF détaillé par famille d'équipements</p>
+                                <h2 className="text-base sm:text-lg font-black text-white tracking-tight">
+                                    Exporter le Planning par Famille
+                                </h2>
+                                <p className="text-[11px] text-slate-400 font-semibold">
+                                    {liveStats.tasks} tâches · {liveStats.hh.toLocaleString('fr-FR')} H-H · {liveStats.families} famille(s) · Couverture Corporate Claire
+                                </p>
                             </div>
                         </div>
-                        <div className="flex items-center gap-3">
+
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={generatePreview}
+                                className="px-3.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/10 border border-white/10 text-cyan-300 text-xs font-bold transition-all flex items-center gap-1.5"
+                                title="Vérifier le contenu avant génération"
+                            >
+                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.4}><path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
+                                <span className="hidden sm:inline">Aperçu</span>
+                            </button>
                             <button
                                 onClick={() => handleAction('share')}
                                 disabled={isDownloading || isSharing || !navigator.share || filterMode === 'daily'}
-                                className="font-bold py-2 px-5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-400 border border-sky-500/30 hover:border-sky-500/80 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
-                                title={filterMode === 'daily' ? "Le partage de plusieurs fichiers n'est pas supporté. Veuillez télécharger l'archive ZIP." : "Partager le PDF"}
+                                className="px-3.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/10 border border-white/10 text-slate-200 text-xs font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5"
                             >
-                                {isSharing ? (
-                                    <><span className="w-4 h-4 rounded-full border-2 border-sky-400 border-t-transparent animate-spin"></span> Partage...</>
-                                ) : (
-                                    <><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><line x1="8.59" y1="13.51" x2="15.42" y2="17.49" /><line x1="15.41" y1="6.51" x2="8.59" y2="10.49" /></svg> Partager</>
-                                )}
+                                {isSharing ? <span className="w-3.5 h-3.5 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin" /> : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><line x1="8.59" y1="13.51" x2="15.42" y2="17.49" /><line x1="15.41" y1="6.51" x2="8.59" y2="10.49" /></svg>}
+                                <span className="hidden sm:inline">Partager</span>
                             </button>
                             <button
                                 onClick={() => handleAction('download')}
                                 disabled={isDownloading || isSharing}
-                                className="font-bold py-2 px-6 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white shadow-lg shadow-emerald-900/50 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                                className="px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-black text-xs shadow-lg shadow-emerald-500/20 transition-all disabled:opacity-50 flex items-center gap-1.5"
                             >
-                                {isDownloading ? (
-                                    <><span className="w-4 h-4 rounded-full border-2 border-white border-t-transparent animate-spin"></span> Création...</>
-                                ) : (
-                                    <><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg> {filterMode === 'daily' ? 'Télécharger (.zip)' : 'Télécharger'}</>
-                                )}
+                                {isDownloading ? <span className="w-3.5 h-3.5 rounded-full border-2 border-slate-950 border-t-transparent animate-spin" /> : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>}
+                                <span>{filterMode === 'daily' ? 'Télécharger (.zip)' : 'Télécharger PDF'}</span>
                             </button>
-                            <div className="h-8 w-px bg-slate-700 mx-1"></div>
-                            <button onClick={onClose} className="text-slate-400 hover:text-red-400 p-2 rounded-lg hover:bg-slate-800 transition-colors" aria-label="Fermer">
-                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+                            <button
+                                onClick={onClose}
+                                className="w-8 h-8 rounded-xl bg-white/5 hover:bg-red-500/20 border border-white/10 text-slate-400 hover:text-red-300 flex items-center justify-center transition-all"
+                                aria-label="Fermer"
+                            >
+                                ✕
                             </button>
                         </div>
                     </header>
-                    <main className="p-6 flex-1 overflow-y-auto red-scrollbar bg-slate-900/30">
 
-                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-
-                            {/* LEFT COLUMN: Setup */}
-                            <div className="lg:col-span-2 space-y-6">
-                                {/* Titre */}
-                                <div className="bg-slate-800/50 p-5 rounded-xl border border-slate-700/50">
-                                    <label htmlFor="planning-title" className="block text-sm font-bold text-slate-300 mb-2 uppercase tracking-wider">Titre du Document</label>
-                                    <input id="planning-title" type="text" value={title} onChange={(e) => setTitle(e.target.value)} className="w-full bg-slate-900/80 border border-slate-600 rounded-lg px-4 py-3 text-white font-medium focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all" />
-                                </div>
-
-                                {/* Période */}
-                                <div className="bg-slate-800/50 p-5 rounded-xl border border-slate-700/50">
-                                    <label className="block text-sm font-bold text-slate-300 mb-3 uppercase tracking-wider">Période d'Exportation</label>
-                                    <div className="grid grid-cols-3 gap-3 mb-4">
-                                        <button onClick={() => setFilterMode('all')} className={`flex flex-col items-center justify-center p-3 rounded-lg border-2 transition-all ${filterMode === 'all' ? 'bg-blue-600/20 border-blue-500 text-white' : 'bg-slate-900/50 border-slate-700 text-slate-400 hover:bg-slate-800 hover:border-slate-600'}`}>
-                                            <svg className="h-6 w-6 mb-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                                            <span className="text-xs font-bold">Projet Complet</span>
-                                        </button>
-
-                                        <button onClick={() => setFilterMode('range')} className={`flex flex-col items-center justify-center p-3 rounded-lg border-2 transition-all ${filterMode === 'range' ? 'bg-blue-600/20 border-blue-500 text-white' : 'bg-slate-900/50 border-slate-700 text-slate-400 hover:bg-slate-800 hover:border-slate-600'}`}>
-                                            <svg className="h-6 w-6 mb-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-                                            <span className="text-xs font-bold">Plage Définie</span>
-                                        </button>
-
-                                        <button onClick={() => setFilterMode('daily')} className={`flex flex-col items-center justify-center p-3 rounded-lg border-2 transition-all ${filterMode === 'daily' ? 'bg-blue-600/20 border-blue-500 text-white' : 'bg-slate-900/50 border-slate-700 text-slate-400 hover:bg-slate-800 hover:border-slate-600'}`}>
-                                            <svg className="h-6 w-6 mb-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" /></svg>
-                                            <span className="text-xs font-bold">Batch Quotidien</span>
-                                        </button>
+                    {/* Compact 2-Column Body (Full Overview without excessive scrolling) */}
+                    <main className="p-5 flex-1 overflow-y-auto custom-scrollbar">
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                            {/* LEFT (7 cols): Title, Period, Filters, Family Order */}
+                            <div className="lg:col-span-7 space-y-4">
+                                <div className="rounded-2xl bg-[#0b1327] border border-white/[0.07] p-4 space-y-3">
+                                    <div>
+                                        <label htmlFor="planning-title" className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1.5">
+                                            Titre du Document
+                                        </label>
+                                        <input
+                                            id="planning-title"
+                                            type="text"
+                                            value={title}
+                                            onChange={(e) => setTitle(e.target.value)}
+                                            className="w-full bg-[#050a16] border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white font-bold focus:outline-none focus:border-emerald-500/60"
+                                        />
                                     </div>
 
-                                    <div className="bg-slate-900/80 rounded-xl border border-slate-700/80 p-5 mt-2 transition-all">
-                                        {filterMode === 'all' && (
-                                            <div className="text-center py-2">
-                                                <p className="text-blue-400 font-medium">Exportation Totale</p>
-                                                <p className="text-xs text-slate-400 mt-2">Le rapport généré inclura toutes les tâches planifiées du projet du premier au dernier jour.</p>
-                                            </div>
-                                        )}
+                                    <div>
+                                        <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1.5">
+                                            Période d&apos;Exportation
+                                        </label>
+                                        <div className="grid grid-cols-3 gap-2">
+                                            {[
+                                                { id: 'all' as const, label: 'Projet Complet', desc: 'Du début à la fin' },
+                                                { id: 'range' as const, label: 'Plage Définie', desc: 'Fenêtre ciblée' },
+                                                { id: 'daily' as const, label: 'Batch Quotidien', desc: 'Archive ZIP / jour' },
+                                            ].map(m => (
+                                                <button
+                                                    key={m.id}
+                                                    type="button"
+                                                    onClick={() => setFilterMode(m.id)}
+                                                    className={`p-2.5 rounded-xl border text-left transition-all ${
+                                                        filterMode === m.id
+                                                            ? 'bg-emerald-500/15 border-emerald-400/60 text-white'
+                                                            : 'bg-[#050a16] border-white/10 text-slate-400 hover:text-white hover:border-white/20'
+                                                    }`}
+                                                >
+                                                    <p className={`text-xs font-black ${filterMode === m.id ? 'text-emerald-300' : 'text-slate-200'}`}>
+                                                        {m.label}
+                                                    </p>
+                                                    <p className="text-[10px] text-slate-500 mt-0.5">{m.desc}</p>
+                                                </button>
+                                            ))}
+                                        </div>
 
                                         {filterMode === 'range' && (
-                                            <div className="grid grid-cols-2 gap-6">
+                                            <div className="grid grid-cols-2 gap-3 mt-3 p-3 rounded-xl bg-[#050a16] border border-white/10">
                                                 <div>
-                                                    <label htmlFor="range-start" className="block text-xs font-bold text-slate-400 mb-2 uppercase tracking-wide">Date début (Inclus)</label>
-                                                    <input id="range-start" type="datetime-local" value={rangeStart} onChange={e => setRangeStart(e.target.value)} className="w-full bg-slate-800 border-slate-600 rounded-lg px-3 py-2 text-sm text-white" />
+                                                    <label htmlFor="range-start" className="block text-[10px] font-bold text-slate-400 mb-1 uppercase">Début (Inclus)</label>
+                                                    <input id="range-start" type="datetime-local" value={rangeStart} onChange={e => setRangeStart(e.target.value)} className="w-full bg-[#0b1327] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white" />
                                                 </div>
                                                 <div>
-                                                    <label htmlFor="range-end" className="block text-xs font-bold text-slate-400 mb-2 uppercase tracking-wide">Date fin (Exclus)</label>
-                                                    <input id="range-end" type="datetime-local" value={rangeEnd} onChange={e => setRangeEnd(e.target.value)} className="w-full bg-slate-800 border-slate-600 rounded-lg px-3 py-2 text-sm text-white" />
+                                                    <label htmlFor="range-end" className="block text-[10px] font-bold text-slate-400 mb-1 uppercase">Fin (Exclus)</label>
+                                                    <input id="range-end" type="datetime-local" value={rangeEnd} onChange={e => setRangeEnd(e.target.value)} className="w-full bg-[#0b1327] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white" />
                                                 </div>
                                             </div>
                                         )}
 
                                         {filterMode === 'daily' && (
-                                            <div className="space-y-4">
-                                                <div className="flex items-center justify-between p-3 bg-slate-800/50 rounded-lg">
-                                                    <div>
-                                                        <label htmlFor="cycle-start" className="text-sm font-bold text-white block">Heure de coupure (Shift)</label>
-                                                        <p className="text-[10px] text-slate-400">Heure de début d'une journée de travail</p>
-                                                    </div>
-                                                    <input
-                                                        id="cycle-start"
-                                                        type="time"
-                                                        value={cycleStartTime}
-                                                        onChange={e => setCycleStartTime(e.target.value)}
-                                                        className="bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm text-emerald-400 font-bold w-28 text-center"
-                                                    />
+                                            <div className="mt-3 p-3 rounded-xl bg-[#050a16] border border-white/10 flex flex-wrap items-center justify-between gap-3">
+                                                <div className="flex items-center gap-2">
+                                                    <label htmlFor="cycle-start" className="text-xs font-bold text-slate-300">Coupure poste :</label>
+                                                    <input id="cycle-start" type="time" value={cycleStartTime} onChange={e => setCycleStartTime(e.target.value)} className="bg-[#0b1327] border border-white/10 rounded-lg px-2.5 py-1 text-xs text-emerald-400 font-mono font-bold" />
                                                 </div>
-                                                <label className="flex items-center justify-between p-3 bg-slate-800/50 rounded-lg cursor-pointer hover:bg-slate-800 transition-colors">
-                                                    <div>
-                                                        <span className="text-sm font-bold text-white block">Ignorer jours inactifs</span>
-                                                        <span className="text-[10px] text-slate-400 block mt-0.5">Ne pas générer de rapport pour les jours sans tâche</span>
-                                                    </div>
-                                                    <div className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${ignoreEmptyDays ? 'bg-blue-600' : 'bg-slate-600'}`}>
-                                                        <input type="checkbox" className="sr-only" checked={ignoreEmptyDays} onChange={e => setIgnoreEmptyDays(e.target.checked)} />
-                                                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${ignoreEmptyDays ? 'translate-x-6' : 'translate-x-1'}`} />
-                                                    </div>
+                                                <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-300 font-semibold">
+                                                    <input type="checkbox" checked={ignoreEmptyDays} onChange={e => setIgnoreEmptyDays(e.target.checked)} className="accent-emerald-500 rounded" />
+                                                    <span>Ignorer jours sans tâche</span>
                                                 </label>
                                             </div>
                                         )}
                                     </div>
-                                </div>
 
-                                {/* Filtres Optionnels */}
-                                <div className="bg-slate-800/50 p-5 rounded-xl border border-slate-700/50">
-                                    <label className="block text-sm font-bold text-slate-300 mb-4 uppercase tracking-wider">Filtres de Contenu Supplémentaires</label>
-                                    <div className="grid grid-cols-3 gap-4">
+                                    {/* Content Filters */}
+                                    <div className="grid grid-cols-3 gap-2.5 pt-1">
                                         <div>
-                                            <label className="block text-xs text-slate-400 mb-1.5 font-medium">Discipline</label>
-                                            <select value={disciplineFilter} onChange={e => setDisciplineFilter(e.target.value)} className="w-full bg-slate-900/80 border border-slate-600/80 rounded-lg text-sm px-3 py-2 text-slate-200 focus:border-blue-500 outline-none">
+                                            <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Discipline</label>
+                                            <select value={disciplineFilter} onChange={e => setDisciplineFilter(e.target.value)} className="w-full bg-[#050a16] border border-white/10 rounded-xl text-xs px-2.5 py-2 text-slate-200 outline-none">
                                                 <option value="all">Toutes disciplines</option>
                                                 {uniqueDisciplines.map(d => <option key={d} value={d}>{d}</option>)}
                                             </select>
                                         </div>
                                         <div>
-                                            <label className="block text-xs text-slate-400 mb-1.5 font-medium">Type Maintenance</label>
-                                            <select value={maintTypeFilter} onChange={e => setMaintTypeFilter(e.target.value)} className="w-full bg-slate-900/80 border border-slate-600/80 rounded-lg text-sm px-3 py-2 text-slate-200 focus:border-blue-500 outline-none">
+                                            <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Maintenance</label>
+                                            <select value={maintTypeFilter} onChange={e => setMaintTypeFilter(e.target.value)} className="w-full bg-[#050a16] border border-white/10 rounded-xl text-xs px-2.5 py-2 text-slate-200 outline-none">
                                                 <option value="all">Tous types</option>
                                                 {uniqueMaintenanceTypes.map(t => <option key={t} value={t}>{t}</option>)}
                                             </select>
                                         </div>
                                         <div>
-                                            <label className="block text-xs text-slate-400 mb-1.5 font-medium">Effectif requis</label>
-                                            <input type="number" value={manpowerFilter} onChange={e => setManpowerFilter(e.target.value)} placeholder="Ignorer" className="w-full bg-slate-900/80 border border-slate-600/80 rounded-lg text-sm px-3 py-2 text-slate-200 focus:border-blue-500 outline-none placeholder:text-slate-600" />
+                                            <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Effectif requis</label>
+                                            <input type="number" value={manpowerFilter} onChange={e => setManpowerFilter(e.target.value)} placeholder="Tous" className="w-full bg-[#050a16] border border-white/10 rounded-xl text-xs px-2.5 py-2 text-slate-200 outline-none placeholder:text-slate-600" />
                                         </div>
                                     </div>
                                 </div>
 
-                                <button type="button" onClick={generatePreview} className="text-sm bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-bold py-3.5 px-4 rounded-xl w-full shadow-lg shadow-sky-900/30 flex items-center justify-center gap-2 transition-all hover:scale-[1.01] active:scale-95 border border-sky-400/20">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}><path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
-                                    Vérifier le contenu avant exportation (HUD)
-                                </button>
+                                {/* Ordre d'impression des familles (visible directly!) */}
+                                <div className="rounded-2xl bg-[#0b1327] border border-white/[0.07] p-4 space-y-2.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider">
+                                            Ordre d&apos;impression des Familles ({localFamilyOrder.length})
+                                        </span>
+                                        <div className="flex items-center gap-2">
+                                            <input
+                                                type="text"
+                                                value={searchTerm}
+                                                onChange={(e) => setSearchTerm(e.target.value)}
+                                                placeholder="Filtrer..."
+                                                className="bg-[#050a16] border border-white/10 rounded-lg px-2.5 py-1 text-[11px] text-slate-200 w-32 outline-none"
+                                            />
+                                            <button onClick={handleResetOrder} className="text-[10px] font-black text-red-400 hover:text-red-300 px-2 py-1 rounded-lg bg-red-500/10">
+                                                Réinit.
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-[120px] overflow-y-auto custom-scrollbar pr-1">
+                                        {localFamilyOrder
+                                            .filter(family => family.toLowerCase().includes(searchTerm.toLowerCase()))
+                                            .map((family, i) => (
+                                                <div key={family} className="flex items-center p-1.5 bg-[#050a16] border border-white/10 rounded-xl">
+                                                    <input
+                                                        type="text"
+                                                        value={orderInputs[family] || ''}
+                                                        onChange={(e) => handleOrderChange(family, e.target.value)}
+                                                        className="w-8 text-center bg-[#0b1327] border border-white/10 rounded-lg px-1 py-0.5 mr-2 text-[11px] font-mono text-emerald-400 outline-none"
+                                                        placeholder={String(i + 1)}
+                                                    />
+                                                    <span className="truncate text-[11px] font-bold text-slate-200" title={family}>{family}</span>
+                                                </div>
+                                            ))}
+                                    </div>
+                                </div>
                             </div>
 
-                            {/* RIGHT COLUMN: Display & Layout */}
-                            <div className="space-y-6">
-                                <div className="bg-slate-800/50 p-5 rounded-xl border border-slate-700/50">
-                                    <label className="block text-sm font-bold text-slate-300 mb-4 uppercase tracking-wider">Mise en page</label>
+                            {/* RIGHT (5 cols): Layout toggles & Columns */}
+                            <div className="lg:col-span-5 space-y-4">
+                                <div className="rounded-2xl bg-[#0b1327] border border-white/[0.07] p-4 space-y-2.5">
+                                    <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider">
+                                        Mise en page du Rapport
+                                    </label>
 
-                                    <div className="space-y-4">
-                                        <div className="bg-slate-900/50 p-4 rounded-lg border border-slate-700/50">
-                                            <label className="flex items-center justify-between cursor-pointer group">
-                                                <div>
-                                                    <span className="text-sm font-bold text-white group-hover:text-blue-400 transition-colors">Tableau de Bord Exécutif</span>
-                                                    <span className="block text-xs text-slate-400 mt-0.5">Ajoute une page d'analyse complète en tête</span>
-                                                </div>
-                                                <div className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${showDashboard ? 'bg-blue-600' : 'bg-slate-600'}`}>
-                                                    <input type="checkbox" className="sr-only" checked={showDashboard} onChange={e => setShowDashboard(e.target.checked)} />
-                                                    <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${showDashboard ? 'translate-x-6' : 'translate-x-1'}`} />
-                                                </div>
-                                            </label>
-
-                                            {showDashboard && (
-                                                <div className="mt-4 pt-4 border-t border-slate-700/50 grid grid-cols-1 gap-2.5 animate-fade-in pl-1">
-                                                    {[
-                                                        { key: 'kpis' as const, label: 'Chiffres Clés' },
-                                                        { key: 'charts' as const, label: 'Effectifs & Graphiques' },
-                                                        { key: 'density' as const, label: 'Densité & Matrice' },
-                                                        { key: 'scope' as const, label: 'Répartition Maint.' }
-                                                    ].map(opt => (
-                                                        <label key={opt.key} className="flex items-center gap-3 cursor-pointer group/opt">
-                                                            <div className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${dashboardOptions[opt.key] ? 'bg-blue-500 border-blue-500' : 'bg-slate-800 border-slate-500'}`}>
-                                                                {dashboardOptions[opt.key] && <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3"><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>}
-                                                            </div>
-                                                            <input type="checkbox" className="sr-only" checked={dashboardOptions[opt.key]} onChange={() => toggleDashboardOption(opt.key)} />
-                                                            <span className="text-sm text-slate-300 group-hover/opt:text-white transition-colors">{opt.label}</span>
-                                                        </label>
-                                                    ))}
-                                                </div>
-                                            )}
-                                        </div>
-
-                                        <label className="flex items-center justify-between p-4 bg-slate-900/50 rounded-lg border border-slate-700/50 cursor-pointer group">
+                                    <div className="rounded-xl bg-[#050a16] p-3 border border-white/[0.07]">
+                                        <label className="flex items-center justify-between cursor-pointer">
                                             <div>
-                                                <span className="text-sm font-bold text-white group-hover:text-amber-400 transition-colors">Chronologie Maîtresse</span>
-                                                <span className="block text-xs text-slate-400 mt-0.5">Lister les événements vitaux de l'arrêt</span>
+                                                <span className="text-xs font-black text-white">Tableau de Bord Exécutif</span>
+                                                <span className="block text-[10px] text-slate-400">Page KPIs &amp; graphiques en tête</span>
                                             </div>
-                                            <div className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${showChronology ? 'bg-amber-500' : 'bg-slate-600'}`}>
-                                                <input type="checkbox" className="sr-only" checked={showChronology} onChange={e => setShowChronology(e.target.checked)} />
-                                                <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${showChronology ? 'translate-x-6' : 'translate-x-1'}`} />
+                                            <div className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors ${showDashboard ? 'bg-emerald-500' : 'bg-slate-700'}`}>
+                                                <input type="checkbox" className="sr-only" checked={showDashboard} onChange={e => setShowDashboard(e.target.checked)} />
+                                                <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${showDashboard ? 'translate-x-5' : 'translate-x-1'}`} />
                                             </div>
                                         </label>
-
-                                        <label className="flex items-center justify-between p-4 bg-slate-900/50 rounded-lg border border-slate-700/50 cursor-pointer group">
-                                            <div>
-                                                <span className="text-sm font-bold text-white group-hover:text-emerald-400 transition-colors">Sous-totaux par Groupe</span>
-                                                <span className="block text-xs text-slate-400 mt-0.5">Calculer durées et HH / famille</span>
+                                        {showDashboard && (
+                                            <div className="mt-2.5 pt-2.5 border-t border-white/[0.07] grid grid-cols-2 gap-1.5">
+                                                {[
+                                                    { key: 'kpis' as const, label: 'Chiffres Clés' },
+                                                    { key: 'charts' as const, label: 'Graphiques' },
+                                                    { key: 'density' as const, label: 'Densité' },
+                                                    { key: 'scope' as const, label: 'Répartition' }
+                                                ].map(opt => (
+                                                    <label key={opt.key} className="flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-300">
+                                                        <input type="checkbox" checked={dashboardOptions[opt.key]} onChange={() => toggleDashboardOption(opt.key)} className="accent-emerald-500 rounded" />
+                                                        <span>{opt.label}</span>
+                                                    </label>
+                                                ))}
                                             </div>
-                                            <div className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${showSubtotals ? 'bg-emerald-500' : 'bg-slate-600'}`}>
-                                                <input type="checkbox" className="sr-only" checked={showSubtotals} onChange={e => setShowSubtotals(e.target.checked)} />
-                                                <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${showSubtotals ? 'translate-x-6' : 'translate-x-1'}`} />
-                                            </div>
-                                        </label>
+                                        )}
                                     </div>
+
+                                    <label className="flex items-center justify-between p-3 bg-[#050a16] rounded-xl border border-white/[0.07] cursor-pointer">
+                                        <div>
+                                            <span className="text-xs font-black text-white">Chronologie Maîtresse</span>
+                                            <span className="block text-[10px] text-slate-400">Événements clés de l&apos;arrêt</span>
+                                        </div>
+                                        <div className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors ${showChronology ? 'bg-amber-500' : 'bg-slate-700'}`}>
+                                            <input type="checkbox" className="sr-only" checked={showChronology} onChange={e => setShowChronology(e.target.checked)} />
+                                            <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${showChronology ? 'translate-x-5' : 'translate-x-1'}`} />
+                                        </div>
+                                    </label>
+
+                                    <label className="flex items-center justify-between p-3 bg-[#050a16] rounded-xl border border-white/[0.07] cursor-pointer">
+                                        <div>
+                                            <span className="text-xs font-black text-white">Sous-totaux par Groupe</span>
+                                            <span className="block text-[10px] text-slate-400">Durée et H-H cumulés / famille</span>
+                                        </div>
+                                        <div className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors ${showSubtotals ? 'bg-emerald-500' : 'bg-slate-700'}`}>
+                                            <input type="checkbox" className="sr-only" checked={showSubtotals} onChange={e => setShowSubtotals(e.target.checked)} />
+                                            <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${showSubtotals ? 'translate-x-5' : 'translate-x-1'}`} />
+                                        </div>
+                                    </label>
                                 </div>
 
-                                <div className="bg-slate-800/50 p-5 rounded-xl border border-slate-700/50">
-                                    <div className="flex justify-between items-center mb-4">
-                                        <label className="block text-sm font-bold text-slate-300 uppercase tracking-wider">Colonnes</label>
-                                        <span className="text-xs bg-slate-700 text-slate-300 px-2 py-0.5 rounded-full">{selectedColumnKeys.length} sél.</span>
+                                <div className="rounded-2xl bg-[#0b1327] border border-white/[0.07] p-4">
+                                    <div className="flex justify-between items-center mb-3">
+                                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Colonnes du Tableau</label>
+                                        <span className="text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-md font-black">
+                                            {selectedColumnKeys.length} sél.
+                                        </span>
                                     </div>
-                                    <div className="flex flex-wrap gap-2">
+                                    <div className="flex flex-wrap gap-1.5">
                                         {AVAILABLE_COLUMNS.map(col => {
                                             const isActive = selectedColumnKeys.includes(col.key);
                                             return (
@@ -778,7 +817,11 @@ export const PlanningExportModal: React.FC<PlanningExportModalProps> = ({
                                                     onClick={() => {
                                                         setSelectedColumnKeys(prev => prev.includes(col.key) ? prev.filter(k => k !== col.key) : [...prev, col.key]);
                                                     }}
-                                                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all ${isActive ? 'bg-blue-600/20 border-blue-500/50 text-blue-300 shadow-[0_0_10px_rgba(59,130,246,0.1)]' : 'bg-slate-900 border-slate-700 text-slate-500 hover:text-slate-300 hover:border-slate-500'}`}
+                                                    className={`px-2.5 py-1.5 text-[11px] font-bold rounded-lg border transition-all ${
+                                                        isActive
+                                                            ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
+                                                            : 'bg-[#050a16] border-white/10 text-slate-500 hover:text-slate-300'
+                                                    }`}
                                                 >
                                                     {col.label}
                                                 </button>
@@ -786,33 +829,6 @@ export const PlanningExportModal: React.FC<PlanningExportModalProps> = ({
                                         })}
                                     </div>
                                 </div>
-                            </div>
-                        </div>
-
-                        {/* Ordre des familles en bas */}
-                        <div className="mt-6 bg-slate-800/50 p-5 rounded-xl border border-slate-700/50">
-                            <div className="flex justify-between items-center mb-4">
-                                <div>
-                                    <label className="block text-sm font-bold text-slate-300 uppercase tracking-wider">Ordre d'impression des Familles</label>
-                                    <p className="text-xs text-slate-400 mt-1">Saisissez un numéro pour réorganiser les pages PDF. Laissez vide pour alphabétique.</p>
-                                </div>
-                                <button onClick={handleResetOrder} className="text-xs font-bold text-red-400 bg-red-400/10 hover:bg-red-400/20 px-3 py-1.5 rounded-md transition-colors">
-                                    Réinitialiser
-                                </button>
-                            </div>
-                            <div className="relative mb-4">
-                                <input type="text" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} placeholder="Rechercher une équipement/famille..." className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-10 pr-4 py-2.5 text-sm text-slate-200 focus:ring-1 focus:ring-blue-500 outline-none transition-all" />
-                                <svg className="h-4 w-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
-                            </div>
-                            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 bg-slate-900/40 p-3 rounded-lg border border-slate-700/40 max-h-[160px] overflow-y-auto red-scrollbar">
-                                {localFamilyOrder
-                                    .filter(family => family.toLowerCase().includes(searchTerm.toLowerCase()))
-                                    .map((family, i) => (
-                                        <div key={family} className="flex items-center p-2 bg-slate-800/80 hover:bg-slate-700 border border-slate-700 rounded-lg group transition-colors">
-                                            <input type="text" value={orderInputs[family] || ''} onChange={(e) => handleOrderChange(family, e.target.value)} className="w-10 text-center bg-slate-900 border border-slate-600 rounded px-1 py-1 mr-3 text-xs font-mono text-emerald-400 focus:ring-1 focus:ring-emerald-500 outline-none" placeholder={String(i + 1)} />
-                                            <span className="truncate text-xs font-bold text-slate-300 group-hover:text-white" title={family}>{family}</span>
-                                        </div>
-                                    ))}
                             </div>
                         </div>
                     </main>

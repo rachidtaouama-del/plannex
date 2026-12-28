@@ -91,6 +91,7 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
         setCurrentPage(1);
     }, [activeTab, searchTerm]);
     const [isAddTaskModalOpen, setIsAddTaskModalOpen] = useState(false);
+    const [showSecondaryCols, setShowSecondaryCols] = useState(false);
     const [isAddSimopsModalOpen, setIsAddSimopsModalOpen] = useState(false);
     const [isAddPDRModalOpen, setIsAddPDRModalOpen] = useState(false);
     const [isAddCostModalOpen, setIsAddCostModalOpen] = useState(false);
@@ -539,73 +540,90 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
 
 
     const renderTabDashboard = () => {
-        const cardClass = "flex-1 min-w-[240px] bg-slate-900/40 backdrop-blur-xl border border-white/5 p-6 rounded-[2.5rem] flex items-center justify-between group hover:border-white/10 transition-all relative overflow-hidden";
-        const iconContainerClass = "w-14 h-14 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-110 relative z-10";
-        const glowClass = "absolute -top-12 -right-12 w-24 h-24 blur-3xl rounded-full group-hover:scale-150 transition-transform opacity-20";
+        const cardClass = "flex-1 min-w-[200px] bg-[#070e20] border border-white/[0.08] px-5 py-3.5 rounded-2xl flex items-center justify-between group hover:border-white/15 transition-all relative overflow-hidden";
+        const iconContainerClass = "w-11 h-11 rounded-xl flex items-center justify-center transition-transform group-hover:scale-105 relative z-10";
+        const glowClass = "absolute -top-10 -right-10 w-20 h-20 blur-2xl rounded-full opacity-15";
 
         switch (activeTab) {
-            case 'tasks':
-                const totalHH = tasks.reduce((sum, t) => sum + (parseFloat(t['Heures-Homme'] as any) || 0), 0);
+            case 'tasks': {
+                const totalHH = tasks.reduce(
+                    (sum, t) => {
+                        const raw = parseFloat(t['Heures-Homme'] as any) || 0;
+                        return sum + (raw > 0 ? raw : (Number(t.DUREE) || 0) * Math.max(1, Number(t.EFFECTIF) || 1));
+                    },
+                    0
+                );
                 const uniqueDisciplines = new Set(tasks.map(t => t.DISCIPLINE).filter(Boolean)).size;
+                const uniqueCompanies = new Set(tasks.map(t => t.COMPANY).filter(Boolean)).size;
                 return (
-                    <div className="flex flex-wrap gap-6 animate-in fade-in slide-in-from-top-4 duration-500">
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                         <div className={cardClass}>
-                            <div className={`${glowClass} bg-blue-500`}></div>
+                            <div className={`${glowClass} bg-blue-500`} />
                             <div className="relative z-10">
-                                <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Total Tasks</p>
-                                <h3 className="text-3xl font-black text-white">{tasks.length}</h3>
+                                <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Tâches Totales</p>
+                                <h3 className="text-2xl font-black text-white font-mono mt-0.5">{tasks.length}</h3>
                             </div>
-                            <div className={`${iconContainerClass} bg-blue-500/10 text-blue-400`}><Database size={24} /></div>
+                            <div className={`${iconContainerClass} bg-blue-500/15 text-blue-400`}><Database size={20} /></div>
                         </div>
                         <div className={cardClass}>
-                            <div className={`${glowClass} bg-emerald-500`}></div>
+                            <div className={`${glowClass} bg-emerald-500`} />
                             <div className="relative z-10">
-                                <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Total Man-Hours (HH)</p>
-                                <h3 className="text-3xl font-black text-white">{new Intl.NumberFormat('fr-FR').format(totalHH)}</h3>
+                                <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Charge Totale (H-H)</p>
+                                <h3 className="text-2xl font-black text-emerald-300 font-mono mt-0.5">{new Intl.NumberFormat('fr-FR').format(Math.round(totalHH))}</h3>
                             </div>
-                            <div className={`${iconContainerClass} bg-emerald-500/10 text-emerald-400`}><Activity size={24} /></div>
+                            <div className={`${iconContainerClass} bg-emerald-500/15 text-emerald-400`}><Activity size={20} /></div>
                         </div>
                         <div className={cardClass}>
-                            <div className={`${glowClass} bg-amber-500`}></div>
+                            <div className={`${glowClass} bg-amber-500`} />
                             <div className="relative z-10">
-                                <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Disciplines</p>
-                                <h3 className="text-3xl font-black text-white">{uniqueDisciplines}</h3>
+                                <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Disciplines</p>
+                                <h3 className="text-2xl font-black text-white font-mono mt-0.5">{uniqueDisciplines}</h3>
                             </div>
-                            <div className={`${iconContainerClass} bg-amber-500/10 text-amber-400`}><Briefcase size={24} /></div>
+                            <div className={`${iconContainerClass} bg-amber-500/15 text-amber-400`}><Briefcase size={20} /></div>
+                        </div>
+                        <div className={cardClass}>
+                            <div className={`${glowClass} bg-cyan-500`} />
+                            <div className="relative z-10">
+                                <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Prestataires</p>
+                                <h3 className="text-2xl font-black text-cyan-300 font-mono mt-0.5">{uniqueCompanies}</h3>
+                            </div>
+                            <div className={`${iconContainerClass} bg-cyan-500/15 text-cyan-400`}><TrendingUp size={20} /></div>
                         </div>
                     </div>
                 );
-            case 'pdr':
+            }
+            case 'pdr': {
                 const totalValue = pdrItems.reduce((sum, p) => sum + (p.totalPrice || 0), 0);
                 const pdrReadiness = pdrItems.length > 0 ? (pdrItems.filter(p => p.readiness === 1).length / pdrItems.length * 100).toFixed(0) : 0;
                 return (
-                    <div className="flex flex-wrap gap-6 animate-in fade-in slide-in-from-top-4 duration-500">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div className={cardClass}>
-                            <div className={`${glowClass} bg-amber-500`}></div>
+                            <div className={`${glowClass} bg-amber-500`} />
                             <div className="relative z-10">
-                                <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">PDR Items</p>
-                                <h3 className="text-3xl font-black text-white">{pdrItems.length}</h3>
+                                <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Articles PDR</p>
+                                <h3 className="text-2xl font-black text-white font-mono mt-0.5">{pdrItems.length}</h3>
                             </div>
-                            <div className={`${iconContainerClass} bg-amber-500/10 text-amber-400`}><Package size={24} /></div>
+                            <div className={`${iconContainerClass} bg-amber-500/15 text-amber-400`}><Package size={20} /></div>
                         </div>
                         <div className={cardClass}>
-                            <div className={`${glowClass} bg-blue-500`}></div>
+                            <div className={`${glowClass} bg-blue-500`} />
                             <div className="relative z-10">
-                                <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Inventory Value</p>
-                                <h3 className="text-3xl font-black text-white text-blue-400">{new Intl.NumberFormat('fr-FR').format(totalValue)} <span className="text-sm font-bold text-slate-500 uppercase">MAD</span></h3>
+                                <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Valeur Stock</p>
+                                <h3 className="text-2xl font-black text-blue-400 font-mono mt-0.5">{new Intl.NumberFormat('fr-FR').format(totalValue)} <span className="text-xs font-bold text-slate-500">MAD</span></h3>
                             </div>
-                            <div className={`${iconContainerClass} bg-blue-500/10 text-blue-400`}><TrendingUp size={24} /></div>
+                            <div className={`${iconContainerClass} bg-blue-500/15 text-blue-400`}><TrendingUp size={20} /></div>
                         </div>
                         <div className={cardClass}>
-                            <div className={`${glowClass} bg-emerald-500`}></div>
+                            <div className={`${glowClass} bg-emerald-500`} />
                             <div className="relative z-10">
-                                <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Readiness Rate</p>
-                                <h3 className="text-3xl font-black text-white text-emerald-400">{pdrReadiness}%</h3>
+                                <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Taux Disponibilité</p>
+                                <h3 className="text-2xl font-black text-emerald-400 font-mono mt-0.5">{pdrReadiness}%</h3>
                             </div>
-                            <div className={`${iconContainerClass} bg-emerald-500/10 text-emerald-400`}><CheckCircle size={24} /></div>
+                            <div className={`${iconContainerClass} bg-emerald-500/15 text-emerald-400`}><CheckCircle size={20} /></div>
                         </div>
                     </div>
                 );
+            }
             case 'scaffolding':
                 const totalScaffCost = scaffoldingRecords.reduce((sum, r) => sum + (r.totalPrice || 0), 0);
                 const scaffReadiness = scaffoldingRecords.length > 0 ? (scaffoldingRecords.filter(r => r.readiness === 1).length / scaffoldingRecords.length * 100).toFixed(0) : 0;
@@ -780,39 +798,43 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
     };
 
     return (
-        <div className="flex flex-col gap-8 w-full p-6 sm:p-10 bg-black min-h-screen">
-            {/* Header Hub */}
-            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6">
-                <div className="flex items-center gap-5">
-                    {/* Return Action */}
+        <div className="flex flex-col gap-4 w-full p-4 sm:p-6 bg-[#030611] min-h-[calc(100vh-56px)]">
+            {/* Header Hub (Compact 1-Line, 100% French) */}
+            <div className="flex flex-wrap justify-between items-center gap-3 rounded-2xl bg-[#070e20] border border-white/[0.08] px-4 py-3">
+                <div className="flex items-center gap-3">
                     <button
                         onClick={onBack}
-                        className="group flex items-center justify-center p-3 rounded-2xl bg-white/5 border border-white/10 hover:bg-emerald-500/10 hover:border-emerald-500/30 transition-all active:scale-95 shadow-lg group"
-                        title="Retour au Tableau de Bord Expert"
+                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] border border-white/10 hover:bg-emerald-500/15 hover:border-emerald-500/35 text-xs font-bold text-slate-300 hover:text-emerald-300 transition-all"
+                        title="Retour au projet"
                     >
-                        <ChevronLeft className="w-5 h-5 text-slate-400 group-hover:text-emerald-400 group-hover:-translate-x-0.5 transition-all" />
+                        <ChevronLeft className="w-4 h-4" />
+                        <span className="hidden sm:inline">Retour</span>
                     </button>
 
-                    <div className="flex items-center gap-3">
-                        <div className="p-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
-                            <Database className="w-6 h-6" />
+                    <div className="flex items-center gap-2.5">
+                        <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
+                            <Database className="w-4 h-4" />
                         </div>
                         <div>
-                            <h1 className="text-3xl font-black text-white tracking-tight uppercase italic">Master Data Center</h1>
-                            <p className="text-[10px] text-slate-500 font-bold uppercase tracking-[0.3em]">Gestion Centralisée des Données de Shutdown</p>
+                            <h1 className="text-base sm:text-lg font-black text-white tracking-tight">
+                                Base de Données du Projet
+                            </h1>
+                            <p className="text-[10px] text-slate-400 font-semibold">
+                                Référentiel centralisé synchronisé avec le planning, les PDR, les permis et les coûts
+                            </p>
                         </div>
                     </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3">
-                    <div className="flex flex-wrap bg-slate-900/80 backdrop-blur-md p-1.5 rounded-[1.5rem] border border-white/5 gap-1 shadow-2xl">
+                <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap bg-[#040814] p-1 rounded-xl border border-white/[0.08] gap-1">
                         {[
-                            { id: 'tasks', label: 'Tasks Repository', icon: Database, color: 'white' },
-                            { id: 'simops', label: 'SIMOPS', icon: RefreshCw, color: 'blue' },
-                            { id: 'pdr', label: 'PDR Hub', icon: Package, color: 'amber' },
-                            { id: 'scaffolding', label: 'Scaffolding', icon: Tag, color: 'indigo' },
-                            { id: 'handling', label: 'Handling', icon: ArrowUpDown, color: 'purple' },
-                            { id: 'permits', label: 'Permit Hub', icon: CheckCircle2, color: 'sky' },
+                            { id: 'tasks', label: 'Tâches', count: tasks.length, icon: Database },
+                            { id: 'pdr', label: 'PDR', count: pdrItems.length, icon: Package },
+                            { id: 'permits', label: 'Permis', count: permitRecords.length, icon: CheckCircle2 },
+                            { id: 'scaffolding', label: 'Échafaudage', count: scaffoldingRecords.length, icon: Tag },
+                            { id: 'handling', label: 'Manutention', count: handlingRecords.length, icon: ArrowUpDown },
+                            { id: 'simops', label: 'SIMOPS', count: simopsRecords.length, icon: RefreshCw },
                         ].map((tab) => {
                             const Icon = tab.icon;
                             const isActive = activeTab === tab.id;
@@ -820,119 +842,128 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                 <button
                                     key={tab.id}
                                     onClick={() => setActiveTab(tab.id as any)}
-                                    className={`flex items-center gap-2.5 px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all relative overflow-hidden group ${isActive
-                                        ? tab.id === 'tasks' ? 'bg-white text-black shadow-lg shadow-white/10' :
-                                            tab.id === 'pdr' ? 'bg-amber-500 text-white shadow-lg shadow-amber-900/40' :
-                                                tab.id === 'simops' ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/40' :
-                                                    tab.id === 'cost' ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-900/40' :
-                                                        tab.id === 'scaffolding' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-900/40' :
-                                                            tab.id === 'handling' ? 'bg-purple-600 text-white shadow-lg shadow-purple-900/40' :
-                                                                tab.id === 'mapTasks' ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-900/40' :
-                                                                    'bg-sky-600 text-white shadow-lg shadow-sky-900/40'
-                                        : 'text-slate-500 hover:text-slate-200 hover:bg-white/5'
-                                        }`}
+                                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-black transition-all ${
+                                        isActive
+                                            ? tab.id === 'tasks'
+                                                ? 'bg-emerald-500 text-slate-950 shadow'
+                                                : tab.id === 'pdr'
+                                                  ? 'bg-amber-500 text-slate-950 shadow'
+                                                  : tab.id === 'simops'
+                                                    ? 'bg-blue-500 text-white shadow'
+                                                    : tab.id === 'scaffolding'
+                                                      ? 'bg-indigo-500 text-white shadow'
+                                                      : tab.id === 'handling'
+                                                        ? 'bg-purple-500 text-white shadow'
+                                                        : 'bg-sky-500 text-slate-950 shadow'
+                                            : 'text-slate-400 hover:text-white hover:bg-white/5'
+                                    }`}
                                 >
-                                    <Icon className={`w-3.5 h-3.5 ${isActive ? 'animate-pulse' : ''}`} />
-                                    {tab.label}
+                                    <Icon className="w-3.5 h-3.5" />
+                                    <span>{tab.label}</span>
+                                    <span
+                                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
+                                            isActive ? 'bg-black/20' : 'bg-white/10 text-slate-300'
+                                        }`}
+                                    >
+                                        {tab.count}
+                                    </span>
                                 </button>
                             );
                         })}
                     </div>
 
-                    <div className="flex items-center gap-4">
-                        <button
-                            onClick={() => {
-                                if (activeTab === 'tasks') setIsAddTaskModalOpen(true);
-                                else if (activeTab === 'simops') setIsAddSimopsModalOpen(true);
-                                else if (activeTab === 'pdr') setIsAddPDRModalOpen(true);
-                                else if (activeTab === 'cost') setIsAddCostModalOpen(true);
-                                else if (activeTab === 'scaffolding') setIsAddScaffoldingModalOpen(true);
-                                else if (activeTab === 'handling') setIsAddHandlingModalOpen(true);
-                                else if (activeTab === 'permits') setIsAddPermitModalOpen(true);
-                                else if (activeTab === 'mapTasks') setIsAddMapTaskModalOpen(true);
-                            }}
-                            className={`group flex items-center gap-3 font-black px-8 py-4.5 rounded-2xl transition-all active:scale-95 uppercase tracking-widest text-[10px] ${activeTab === 'tasks' ? 'bg-blue-600 hover:bg-blue-500 shadow-[0_0_30px_rgba(37,99,235,0.4)] text-white' :
-                                activeTab === 'simops' ? 'bg-orange-600 hover:bg-orange-500 shadow-[0_0_30px_rgba(249,115,22,0.4)] text-white' :
-                                    activeTab === 'pdr' ? 'bg-amber-600 hover:bg-amber-500 shadow-[0_0_30px_rgba(245,158,11,0.4)] text-white' :
-                                        activeTab === 'cost' ? 'bg-emerald-600 hover:bg-emerald-500 shadow-[0_0_30px_rgba(16,185,129,0.4)] text-white' :
-                                            activeTab === 'scaffolding' ? 'bg-indigo-600 hover:bg-indigo-500 shadow-[0_0_30px_rgba(79,70,229,0.4)] text-white' :
-                                                activeTab === 'handling' ? 'bg-purple-600 hover:bg-purple-500 shadow-[0_0_30px_rgba(147,51,234,0.4)] text-white' :
-                                                    'bg-sky-600 hover:bg-sky-500 shadow-[0_0_30px_rgba(14,165,233,0.4)] text-white'
-                                }`}
-                        >
-                            <Plus className="w-4 h-4 group-hover:rotate-90 transition-transform duration-300" />
-                            {activeTab === 'tasks' ? 'AJOUTER TÂCHE' :
-                                activeTab === 'simops' ? 'ADD SIMOPS' :
-                                    activeTab === 'pdr' ? 'ADD PDR' :
-                                        activeTab === 'cost' ? 'ADD COST' :
-                                            activeTab === 'scaffolding' ? 'ADD SCAFFOLDING' :
-                                                activeTab === 'handling' ? 'ADD HANDLING' :
-                                                    activeTab === 'mapTasks' ? 'ADD MAP TASK' :
-                                                        'ADD PERMIT'}
-                        </button>
-                    </div>
+                    <button
+                        onClick={() => {
+                            if (activeTab === 'tasks') setIsAddTaskModalOpen(true);
+                            else if (activeTab === 'simops') setIsAddSimopsModalOpen(true);
+                            else if (activeTab === 'pdr') setIsAddPDRModalOpen(true);
+                            else if (activeTab === 'cost') setIsAddCostModalOpen(true);
+                            else if (activeTab === 'scaffolding') setIsAddScaffoldingModalOpen(true);
+                            else if (activeTab === 'handling') setIsAddHandlingModalOpen(true);
+                            else if (activeTab === 'permits') setIsAddPermitModalOpen(true);
+                            else if (activeTab === 'mapTasks') setIsAddMapTaskModalOpen(true);
+                        }}
+                        className="flex items-center gap-1.5 font-black px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 shadow-lg shadow-emerald-500/20 transition-all text-xs"
+                    >
+                        <Plus className="w-4 h-4" />
+                        <span>
+                            {activeTab === 'tasks'
+                                ? 'Nouvelle Tâche'
+                                : activeTab === 'simops'
+                                  ? 'Ajouter SIMOPS'
+                                  : activeTab === 'pdr'
+                                    ? 'Ajouter PDR'
+                                    : activeTab === 'scaffolding'
+                                      ? 'Ajouter Échafaudage'
+                                      : activeTab === 'handling'
+                                        ? 'Ajouter Manutention'
+                                        : 'Ajouter Permis'}
+                        </span>
+                    </button>
                 </div>
             </div>
 
             {/* Quick Stats Grid */}
-            {/* TAB-SPECIFIC DASHBOARD */}
             {renderTabDashboard()}
 
-            {/* Enhanced Controls Bar */}
-            <div className="bg-slate-900/20 backdrop-blur-3xl border border-white/5 rounded-[2.5rem] p-6 flex flex-col xl:flex-row items-center gap-8 shadow-[0_20px_50px_rgba(0,0,0,0.5)] border-t border-white/10">
-                {/* Precision Search */}
-                <div className="relative group/search flex-1 max-w-2xl min-w-[300px]">
-                    <div className="absolute inset-0 bg-gradient-to-r from-blue-500/10 to-emerald-500/10 rounded-2xl blur-xl group-focus-within/search:opacity-100 opacity-0 transition-opacity duration-500"></div>
-                    <Search className="absolute left-5 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-500 group-focus-within/search:text-white group-focus-within/search:scale-110 transition-all duration-300 z-10" />
+            {/* Compact 1-Line Search & Filters Bar */}
+            <div className="bg-[#070e20] border border-white/[0.08] rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="relative flex-1 min-w-[240px] max-w-xl">
+                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
                     <input
                         type="text"
-                        placeholder={`Global Search in ${activeTab.toUpperCase()} repository...`}
+                        placeholder="Rechercher par libellé, OT, équipement, prestataire..."
                         value={searchInput}
                         onChange={(e) => setSearchInput(e.target.value)}
-                        className="relative w-full bg-slate-950/80 border border-white/5 rounded-2xl pl-14 pr-16 py-5 text-sm font-black text-white uppercase tracking-wider placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500/40 shadow-2xl transition-all hover:bg-slate-900 group-focus-within/search:pl-16 italic"
+                        className="w-full bg-[#040814] border border-white/10 rounded-xl pl-10 pr-4 py-2 text-xs font-semibold text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500/50"
                     />
-                    <div className="absolute right-5 top-1/2 -translate-y-1/2 hidden sm:flex items-center gap-1.5 px-2 py-1 rounded bg-white/5 border border-white/10 group-focus-within/search:hidden transition-all">
-                        <span className="text-[8px] font-black text-slate-600 uppercase">CTRL</span>
-                        <span className="text-[8px] font-black text-slate-600 uppercase">K</span>
-                    </div>
                 </div>
 
-                {/* Domain-Specific Filters */}
                 {activeTab === 'tasks' && (
-                    <div className="flex items-center gap-4 flex-wrap">
-                        {/* Discipline Filter */}
-                        <div className="relative group/select">
-                            <Tag className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-emerald-500/60 z-10 group-focus-within/select:scale-110 transition-all" />
-                            <select
-                                value={filters.discipline}
-                                onChange={(e) => setFilters({ ...filters, discipline: e.target.value })}
-                                className="relative w-48 bg-slate-950/60 border border-white/5 rounded-2xl pl-12 pr-10 py-5 text-[10px] font-black text-slate-300 uppercase tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500/20 appearance-none transition-all cursor-pointer hover:bg-slate-900 shadow-xl"
-                            >
-                                {disciplines.map(d => <option key={d} value={d} className="bg-slate-950 text-slate-200 py-4 font-sans">{d === 'all' ? 'All Disciplines' : d}</option>)}
-                            </select>
-                            <ChevronDown className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-600 pointer-events-none group-focus-within/select:rotate-180 transition-all" />
-                        </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <select
+                            value={filters.discipline}
+                            onChange={(e) => setFilters({ ...filters, discipline: e.target.value })}
+                            className="bg-[#040814] border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-slate-200 focus:outline-none focus:border-emerald-500/50 cursor-pointer"
+                        >
+                            {disciplines.map(d => (
+                                <option key={d} value={d} className="bg-slate-950 text-slate-200">
+                                    {d === 'all' ? 'Toutes disciplines' : d}
+                                </option>
+                            ))}
+                        </select>
 
-                        {/* Family Filter */}
-                        <div className="relative group/select">
-                            <Filter className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-indigo-500/60 z-10 group-focus-within/select:scale-110 transition-all" />
-                            <select
-                                value={filters.family}
-                                onChange={(e) => setFilters({ ...filters, family: e.target.value })}
-                                className="relative w-48 bg-slate-950/60 border border-white/5 rounded-2xl pl-12 pr-10 py-5 text-[10px] font-black text-slate-300 uppercase tracking-widest focus:outline-none focus:ring-2 focus:ring-indigo-500/20 appearance-none transition-all cursor-pointer hover:bg-slate-900 shadow-xl"
-                            >
-                                {families.map(f => <option key={f} value={f} className="bg-slate-950 text-slate-200 py-4 font-sans">{f === 'all' ? 'All Families' : f}</option>)}
-                            </select>
-                            <ChevronDown className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-600 pointer-events-none group-focus-within/select:rotate-180 transition-all" />
-                        </div>
+                        <select
+                            value={filters.family}
+                            onChange={(e) => setFilters({ ...filters, family: e.target.value })}
+                            className="bg-[#040814] border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-slate-200 focus:outline-none focus:border-emerald-500/50 cursor-pointer"
+                        >
+                            {families.map(f => (
+                                <option key={f} value={f} className="bg-slate-950 text-slate-200">
+                                    {f === 'all' ? 'Toutes familles' : f}
+                                </option>
+                            ))}
+                        </select>
+
+                        <button
+                            type="button"
+                            onClick={() => setShowSecondaryCols(v => !v)}
+                            className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all ${
+                                showSecondaryCols
+                                    ? 'bg-cyan-500/15 border-cyan-400/45 text-cyan-200'
+                                    : 'bg-white/[0.04] border-white/10 text-slate-300 hover:text-white'
+                            }`}
+                            title="Afficher ou masquer les colonnes secondaires (N° Poste, Description Poste, QT, MO, ADRPT)"
+                        >
+                            ⚙️ {showSecondaryCols ? 'Colonnes : Complètes' : 'Colonnes : Essentielles'}
+                        </button>
                     </div>
                 )}
             </div>
 
             {/* High UI Table Container */}
-            <div className="flex-1 overflow-hidden flex flex-col bg-slate-950/30 rounded-[3rem] border border-white/5 backdrop-blur-md shadow-2xl relative">
-                <div className="absolute inset-0 bg-gradient-to-br from-slate-900/20 via-transparent to-blue-500/5 pointer-events-none"></div>
-                <div className="overflow-auto scroll-smooth custom-scrollbar relative pb-4 min-h-[400px]">
+            <div className="flex-1 overflow-hidden flex flex-col bg-[#070e20]/80 rounded-2xl border border-white/[0.08] shadow-2xl relative">
+                <div className="overflow-auto scroll-smooth custom-scrollbar relative pb-4 min-h-[420px]">
                     {((activeTab === 'tasks' && tasks.length === 0) ||
                         (activeTab === 'pdr' && pdrItems.length === 0) ||
                         (activeTab === 'simops' && simopsRecords.length === 0) ||
@@ -941,41 +972,45 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                         (activeTab === 'handling' && handlingRecords.length === 0) ||
                         (activeTab === 'permits' && permitRecords.length === 0) ||
                         (activeTab === 'mapTasks' && mapTasks.length === 0)) ? (
-                        <div className="flex flex-col items-center justify-center py-40 px-10 text-center animate-in fade-in slide-in-from-bottom-10 duration-700">
-                            <div className="w-24 h-24 rounded-[2.5rem] bg-slate-900/50 flex items-center justify-center mb-8 border border-white/5 shadow-[0_0_50px_rgba(30,41,59,0.5)] ring-1 ring-white/10 group">
-                                <FileSpreadsheet className="w-10 h-10 text-slate-700 group-hover:text-blue-400 transition-colors duration-500" />
+                        <div className="flex flex-col items-center justify-center py-28 px-10 text-center">
+                            <div className="w-16 h-16 rounded-2xl bg-white/[0.04] flex items-center justify-center mb-4 border border-white/10">
+                                <FileSpreadsheet className="w-8 h-8 text-slate-500" />
                             </div>
-                            <h3 className="text-2xl font-black text-white uppercase italic tracking-tighter mb-4">Base de données isolée</h3>
-                            <p className="text-slate-500 text-sm max-w-sm mx-auto font-medium leading-relaxed uppercase tracking-[0.05em] opacity-70">
-                                Aucune donnée n'a été synchronisée pour ce module. Veuillez vérifier vos paramètres d'importation.
+                            <h3 className="text-lg font-black text-white mb-1">Aucune donnée dans cet onglet</h3>
+                            <p className="text-slate-400 text-xs max-w-sm mx-auto">
+                                Cliquez sur le bouton d&apos;ajout en haut à droite pour créer un enregistrement.
                             </p>
                         </div>
                     ) : (
-                        <table className="w-full text-left border-collapse min-w-[2400px]">
+                        <table className={`w-full text-left border-collapse ${activeTab === 'tasks' && !showSecondaryCols ? 'min-w-[1150px]' : 'min-w-[1800px]'}`}>
                             <thead>
-                                <tr className="bg-white/[0.02] border-b border-white/5">
+                                <tr className="bg-[#0a1226] border-b border-white/[0.08]">
                                     {activeTab === 'tasks' ? (
                                         <>
-                                            <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em] sticky left-0 bg-black z-10 w-24">ID</th>
-                                            <th className="px-8 py-6 text-[10px] font-black text-white uppercase tracking-[0.3em] sticky left-24 bg-black z-10 w-80">Libellé de la Tâche</th>
-                                            <th className="px-6 py-4 text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">Discipline</th>
-                                            <th className="px-6 py-4 text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">TAG Équipement</th>
-                                            <th className="px-6 py-4 text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">Famille</th>
-                                            <th className="px-6 py-4 text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">Type Maint.</th>
-                                            <th className="px-6 py-4 text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">OT / AVIS</th>
-                                            <th className="px-4 py-4 text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">Durée</th>
-                                            <th className="px-4 py-4 text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">Eff.</th>
-                                            <th className="px-6 py-4 text-[10px] font-black text-emerald-500 uppercase tracking-[0.2em]">Charge (H-H)</th>
-                                            <th className="px-6 py-4 text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">COMPANY</th>
-                                            <th className="px-6 py-4 text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">POSTE NUMBER</th>
-                                            <th className="px-6 py-4 text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">Poste Description</th>
-                                            <th className="px-4 py-4 text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">QT</th>
-                                            <th className="px-6 py-4 text-[10px] font-black text-amber-500 uppercase tracking-[0.2em]">Additional Cost</th>
-                                            <th className="px-6 py-4 text-[10px] font-black text-red-500 uppercase tracking-[0.2em]">THR</th>
-                                            <th className="px-4 py-4 text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">MO Required</th>
-                                            <th className="px-4 py-4 text-[10px] font-black text-indigo-400 uppercase tracking-[0.2em]">MO Readiness</th>
-                                            <th className="px-4 py-4 text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">ADRPT Required</th>
-                                            <th className="px-4 py-4 text-[10px] font-black text-emerald-400 uppercase tracking-[0.2em]">ADRPT Readiness</th>
+                                            <th className="px-4 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider w-16">ID</th>
+                                            <th className="px-4 py-3 text-[10px] font-black text-white uppercase tracking-wider min-w-[290px]">Libellé de la Tâche</th>
+                                            <th className="px-3 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider">Discipline</th>
+                                            <th className="px-3 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider">Équipement</th>
+                                            <th className="px-3 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider">OT</th>
+                                            <th className="px-3 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider text-right">Durée</th>
+                                            <th className="px-3 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider text-right">Eff.</th>
+                                            <th className="px-3 py-3 text-[10px] font-black text-emerald-400 uppercase tracking-wider text-right">Charge H-H</th>
+                                            <th className="px-3 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider">Prestataire</th>
+                                            <th className="px-3 py-3 text-[10px] font-black text-amber-400 uppercase tracking-wider text-right">Coût Add.</th>
+                                            <th className="px-3 py-3 text-[10px] font-black text-red-400 uppercase tracking-wider text-center">THR</th>
+                                            {showSecondaryCols && (
+                                                <>
+                                                    <th className="px-3 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider">Famille</th>
+                                                    <th className="px-3 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider">Type Maint.</th>
+                                                    <th className="px-3 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider">N° Poste</th>
+                                                    <th className="px-3 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider">Desc. Poste</th>
+                                                    <th className="px-3 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider text-right">QT</th>
+                                                    <th className="px-3 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider text-center">MO Req.</th>
+                                                    <th className="px-3 py-3 text-[10px] font-black text-indigo-400 uppercase tracking-wider text-center">MO Prêt</th>
+                                                    <th className="px-3 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider text-center">ADRPT Req.</th>
+                                                    <th className="px-3 py-3 text-[10px] font-black text-emerald-400 uppercase tracking-wider text-center">ADRPT Prêt</th>
+                                                </>
+                                            )}
                                         </>
                                     ) : activeTab === 'pdr' ? (
                                         <>
@@ -1044,79 +1079,97 @@ export const DataManagementPage: React.FC<DataManagementPageProps> = ({
                                             <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Equipment</th>
                                         </>
                                     )}
-                                    <th className="px-8 py-6 text-[10px] font-black text-slate-500 uppercase tracking-[0.3em] text-center bg-black border-b border-white/5 sticky right-0">Actions</th>
+                                    <th className="px-4 py-3 text-[10px] font-black text-slate-400 uppercase tracking-wider text-center bg-[#0a1226] w-32">Actions</th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-white/5">
+                            <tbody className="divide-y divide-white/[0.05]">
                                 {activeTab === 'tasks' ? (
-                                    paginatedTasks.map(task => (
-                                        <tr key={task.id} className="group hover:bg-white/[0.04] transition-all border-b border-white/[0.02] last:border-0">
-                                            <td className="px-8 py-6 sticky left-0 bg-black z-20 group-hover:bg-slate-900/50 transition-colors">
-                                                <span className="text-[10px] font-black text-slate-500 tabular-nums bg-white/5 px-2.5 py-1 rounded-lg border border-white/5">#{task.id}</span>
+                                    paginatedTasks.map(task => {
+                                        const calcHH =
+                                            Number(task['Heures-Homme']) > 0
+                                                ? Number(task['Heures-Homme'])
+                                                : parseFloat(((Number(task.DUREE) || 0) * Math.max(1, Number(task.EFFECTIF) || 1)).toFixed(2));
+                                        const isThr = Number(task.THR) === 1 || Number(task['COMMENTAIRE HSE']) === 1;
+                                        return (
+                                        <tr key={task.id} className="group hover:bg-white/[0.03] transition-colors">
+                                            <td className="px-4 py-3">
+                                                <span className="text-[10px] font-mono font-black text-slate-400 bg-white/[0.05] px-2 py-0.5 rounded-md border border-white/[0.06]">
+                                                    #{task.id}
+                                                </span>
                                             </td>
-                                            <td className="px-8 py-6 sticky left-24 bg-black z-20 group-hover:bg-slate-900/50 transition-colors">
-                                                <div className="flex flex-col gap-1 max-w-sm">
-                                                    <span className="text-xs font-black text-white hover:text-blue-400 transition-colors uppercase tracking-tight line-clamp-1">{task['GLOBAL TASKS']}</span>
-                                                </div>
+                                            <td className="px-4 py-3 min-w-[290px] max-w-[380px]">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setEditingTask(task)}
+                                                    className="text-left text-xs font-bold text-white hover:text-cyan-300 transition-colors leading-snug line-clamp-2"
+                                                    title={task['GLOBAL TASKS']}
+                                                >
+                                                    {task['GLOBAL TASKS']}
+                                                </button>
                                             </td>
-                                            <td className="px-6 py-4 whitespace-nowrap">
-                                                <span className="px-3 py-1.5 rounded-xl bg-blue-500/10 border border-blue-500/20 text-[9px] font-black text-blue-400 uppercase tracking-widest shadow-[0_0_20px_rgba(59,130,246,0.15)]">
+                                            <td className="px-3 py-3 whitespace-nowrap">
+                                                <span className="px-2.5 py-1 rounded-lg bg-blue-500/15 border border-blue-500/30 text-[10px] font-black text-blue-300 uppercase">
                                                     {task.DISCIPLINE}
                                                 </span>
                                             </td>
-                                            <td className="px-6 py-4 whitespace-nowrap text-slate-400 text-[10px] font-black uppercase tracking-tighter opacity-80">{task['Nom Equipement']}</td>
-                                            <td className="px-6 py-4 whitespace-nowrap text-slate-500 text-[10px] font-bold uppercase">{task.FAMILLE}</td>
-                                            <td className="px-6 py-4 whitespace-nowrap">
-                                                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest px-2.5 py-1.5 rounded-lg bg-slate-950 border border-white/5">{task['Type de Maintenance']}</span>
+                                            <td className="px-3 py-3 whitespace-nowrap text-slate-300 text-[11px] font-semibold">
+                                                {task['Nom Equipement'] || '—'}
                                             </td>
-                                            <td className="px-6 py-4 whitespace-nowrap font-mono text-[10px] text-slate-500 italic opacity-40 uppercase">OT {task.OT}</td>
-                                            <td className="px-4 py-4 text-sm font-black text-white tabular-nums drop-shadow-sm">{task.DUREE}h</td>
-                                            <td className="px-4 py-4 text-sm font-black text-slate-400 tabular-nums">{task.EFFECTIF}p</td>
-                                            <td className="px-6 py-4">
-                                                <span className="text-sm font-black text-emerald-400 tabular-nums drop-shadow-[0_0_15px_rgba(16,185,129,0.3)]">{task['Heures-Homme']}h</span>
+                                            <td className="px-3 py-3 whitespace-nowrap font-mono text-[11px] text-slate-400">
+                                                {task.OT || '—'}
                                             </td>
-                                            <td className="px-6 py-4 whitespace-nowrap text-slate-400 text-[10px] font-black uppercase">{task.COMPANY || '-'}</td>
-                                            <td className="px-6 py-4 whitespace-nowrap text-slate-500 text-[10px] font-mono">#{task['POSTE NUMBER'] || '-'}</td>
-                                            <td className="px-6 py-4 text-slate-400 text-[10px] font-medium uppercase italic max-w-xs truncate">{task['Poste Description'] || '-'}</td>
-                                            <td className="px-4 py-4 text-sm font-black text-white tabular-nums">{task.QT || 0}</td>
-                                            <td className="px-6 py-4">
-                                                <span className="text-sm font-black text-amber-500 tabular-nums">{new Intl.NumberFormat('fr-FR').format(task['Additional Cost'] || 0)} MAD</span>
+                                            <td className="px-3 py-3 text-xs font-mono font-black text-white text-right whitespace-nowrap">
+                                                {task.DUREE}h
                                             </td>
-                                            <td className="px-6 py-4">
-                                                {task.THR === 1 ? (
-                                                    <span className="px-3 py-1.5 rounded-xl bg-red-500/10 text-red-500 text-[9px] font-black uppercase border border-red-500/20 shadow-[0_0_20px_rgba(239,68,68,0.35)] animate-pulse tracking-widest ring-1 ring-red-500/20">CRITICAL</span>
-                                                ) : <span className="text-slate-800 text-[10px] font-black uppercase tracking-[0.25em] opacity-40">Standard</span>}
+                                            <td className="px-3 py-3 text-xs font-mono font-bold text-slate-300 text-right whitespace-nowrap">
+                                                {task.EFFECTIF}p
                                             </td>
-                                            <td className="px-4 py-4">
-                                                <div className={`w-9 h-9 rounded-xl flex items-center justify-center border shadow-lg transition-all ${task['MO Required'] === 1 ? 'bg-indigo-500/10 border-indigo-500/40 text-indigo-400' : 'bg-slate-800/20 border-white/5 text-slate-700'}`}>
-                                                    <span className="text-xs font-black">{task['MO Required'] === 1 ? 'YES' : 'NO'}</span>
-                                                </div>
+                                            <td className="px-3 py-3 text-right whitespace-nowrap">
+                                                <span className="text-xs font-mono font-black text-emerald-400">
+                                                    {calcHH}h
+                                                </span>
                                             </td>
-                                            <td className="px-4 py-4">
-                                                <div className={`w-9 h-9 rounded-xl flex items-center justify-center border shadow-lg transition-all ${task['MO Required'] === 1 ? (task['MO Readiness'] === 1 ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400' : 'bg-amber-500/20 border-amber-500/40 text-amber-400') : 'bg-slate-800/20 border-white/5 text-slate-700'}`}>
-                                                    <span className="text-xs font-black">{task['MO Required'] === 1 ? (task['MO Readiness'] === 1 ? 'R' : 'P') : '-'}</span>
-                                                </div>
+                                            <td className="px-3 py-3 whitespace-nowrap text-slate-300 text-[11px] font-bold">
+                                                {task.COMPANY || '—'}
                                             </td>
-                                            <td className="px-4 py-4">
-                                                <div className={`w-9 h-9 rounded-xl flex items-center justify-center border shadow-lg transition-all ${task['ADRPT Required'] === 1 ? 'bg-purple-500/10 border-purple-500/40 text-purple-400' : 'bg-slate-800/20 border-white/5 text-slate-700'}`}>
-                                                    <span className="text-xs font-black">{task['ADRPT Required'] === 1 ? 'YES' : 'NO'}</span>
-                                                </div>
+                                            <td className="px-3 py-3 text-right whitespace-nowrap">
+                                                <span className="text-xs font-mono font-black text-amber-400">
+                                                    {new Intl.NumberFormat('fr-FR').format(task['Additional Cost'] || 0)} MAD
+                                                </span>
                                             </td>
-                                            <td className="px-4 py-4">
-                                                <div className={`w-9 h-9 rounded-xl flex items-center justify-center border shadow-lg transition-all ${task['ADRPT Required'] === 1 ? (task['ADRPT Readiness'] === 1 ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400' : 'bg-amber-500/20 border-amber-500/40 text-amber-400') : 'bg-slate-800/20 border-white/5 text-slate-700'}`}>
-                                                    <span className="text-xs font-black">{task['ADRPT Required'] === 1 ? (task['ADRPT Readiness'] === 1 ? 'R' : 'P') : '-'}</span>
-                                                </div>
+                                            <td className="px-3 py-3 text-center whitespace-nowrap">
+                                                {isThr ? (
+                                                    <span className="px-2 py-0.5 rounded-md bg-red-500/20 text-red-300 text-[9px] font-black uppercase border border-red-500/40">
+                                                        THR
+                                                    </span>
+                                                ) : (
+                                                    <span className="text-slate-600 text-[10px]">—</span>
+                                                )}
                                             </td>
+                                            {showSecondaryCols && (
+                                                <>
+                                                    <td className="px-3 py-3 whitespace-nowrap text-slate-400 text-[11px]">{task.FAMILLE || '—'}</td>
+                                                    <td className="px-3 py-3 whitespace-nowrap text-slate-400 text-[10px] font-bold uppercase">{task['Type de Maintenance'] || '—'}</td>
+                                                    <td className="px-3 py-3 whitespace-nowrap text-slate-400 text-[10px] font-mono">{task['POSTE NUMBER'] || '—'}</td>
+                                                    <td className="px-3 py-3 text-slate-400 text-[10px] max-w-[180px] truncate">{task['Poste Description'] || '—'}</td>
+                                                    <td className="px-3 py-3 text-xs font-mono text-white text-right">{task.QT || 0}</td>
+                                                    <td className="px-3 py-3 text-center text-[10px] font-bold text-slate-300">{task['MO Required'] === 1 ? 'OUI' : 'NON'}</td>
+                                                    <td className="px-3 py-3 text-center text-[10px] font-bold text-emerald-300">{task['MO Required'] === 1 ? (task['MO Readiness'] === 1 ? 'Prêt' : 'Attente') : '—'}</td>
+                                                    <td className="px-3 py-3 text-center text-[10px] font-bold text-slate-300">{task['ADRPT Required'] === 1 ? 'OUI' : 'NON'}</td>
+                                                    <td className="px-3 py-3 text-center text-[10px] font-bold text-emerald-300">{task['ADRPT Required'] === 1 ? (task['ADRPT Readiness'] === 1 ? 'Prêt' : 'Attente') : '—'}</td>
+                                                </>
+                                            )}
 
-                                            <td className="px-8 py-6 sticky right-0 bg-black z-20 group-hover:bg-slate-900/50 transition-colors">
-                                                <div className="flex items-center justify-center gap-3">
-                                                    <button onClick={() => setEditingTask(task)} title="Modifier" className="w-10 h-10 flex items-center justify-center rounded-xl bg-slate-800/50 text-slate-400 hover:text-blue-400 hover:bg-blue-500/20 hover:scale-110 active:scale-90 transition-all border border-white/5"><Edit2 size={16} /></button>
-                                                    <button onClick={() => handleDuplicateTask(task)} title="Dupliquer" className="w-10 h-10 flex items-center justify-center rounded-xl bg-slate-800/50 text-slate-400 hover:text-emerald-400 hover:bg-emerald-500/20 hover:scale-110 active:scale-90 transition-all border border-white/5"><Copy size={16} /></button>
-                                                    <button onClick={() => handleDeleteTask(task)} title="Supprimer" className="w-10 h-10 flex items-center justify-center rounded-xl bg-slate-800/50 text-slate-400 hover:text-red-400 hover:bg-red-500/20 hover:scale-110 active:scale-90 transition-all border border-white/5"><Trash2 size={16} /></button>
+                                            <td className="px-4 py-3 whitespace-nowrap">
+                                                <div className="flex items-center justify-center gap-1.5">
+                                                    <button onClick={() => setEditingTask(task)} title="Modifier" className="w-8 h-8 flex items-center justify-center rounded-lg bg-white/[0.05] text-slate-300 hover:text-cyan-300 hover:bg-cyan-500/20 transition-all border border-white/[0.08]"><Edit2 size={14} /></button>
+                                                    <button onClick={() => handleDuplicateTask(task)} title="Dupliquer" className="w-8 h-8 flex items-center justify-center rounded-lg bg-white/[0.05] text-slate-300 hover:text-emerald-300 hover:bg-emerald-500/20 transition-all border border-white/[0.08]"><Copy size={14} /></button>
+                                                    <button onClick={() => handleDeleteTask(task)} title="Supprimer" className="w-8 h-8 flex items-center justify-center rounded-lg bg-white/[0.05] text-slate-300 hover:text-red-300 hover:bg-red-500/20 transition-all border border-white/[0.08]"><Trash2 size={14} /></button>
                                                 </div>
                                             </td>
                                         </tr>
-                                    ))
+                                        );
+                                    })
                                 ) : activeTab === 'pdr' ? (
                                     paginatedPDR.map((pdr, idx) => (
                                         <tr key={idx} className="group hover:bg-white/[0.04] active:bg-white/[0.06] transition-all border-b border-white/[0.02] last:border-0">

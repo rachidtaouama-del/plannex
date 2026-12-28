@@ -2,7 +2,7 @@ import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import {
     Activity, LayoutDashboard, Calendar, CheckCircle2,
     Package, Wallet, ShieldCheck, BarChart2, ChevronLeft,
-    Menu, X, RefreshCw, Settings, House
+    Menu, X, RefreshCw, Settings, House, MapPin, Database, SlidersHorizontal
 } from 'lucide-react';
 import type {
     SchedulingTaskData, CalculationResults, AppParameters,
@@ -16,7 +16,13 @@ import { ProjectDashboard } from './ProjectDashboard';
 import { ReadinessDashboard } from './ReadinessDashboard';
 import { MultiSelectDropdown } from './MultiSelectDropdown';
 import { parseSchedulingFile, calculateSchedule } from '../services/schedulingService';
-import { buildRegularDailyBlocks } from '../services/teamAvailabilityEngine';
+import { buildRegularDailyBlocks, getAllTeamsForDiscipline, getNextAvailableTeamName } from '../services/teamAvailabilityEngine';
+import { createDefaultCalendars, buildCalendarWorkBlocks, formatCalendarSummary } from '../services/calendarEngine';
+import { LiveCountryClock } from './LiveCountryClock';
+import { SchedulingToastHub, NotificationToggleButton, emitSchedulingToast } from './SchedulingToastHub';
+import { CalendarManagerModal } from './CalendarManagerModal';
+import { ShutdownFlowStudioModal, normalizeSchedulingTasksForFlow } from './ShutdownFlowStudioModal';
+import type { WorkCalendar } from '../types';
 import { EditTaskModal } from './EditTaskModal';
 import { AddTaskModal } from './AddTaskModal';
 import { DependencyModal } from './DependencyModal';
@@ -39,15 +45,17 @@ interface SchedulingPageProps {
     onBack: () => void;
     initialState?: SchedulingPageState | null;
     isScratchMode: boolean;
-    initialStep?: 'dashboard' | 'scheduling' | 'readiness' | 'pdr';
+    initialStep?: 'setup' | 'dashboard' | 'scheduling' | 'readiness' | 'pdr';
     filters: SchedulingFilters;
     setFilters: React.Dispatch<React.SetStateAction<SchedulingFilters>>;
     onNavigateToPortal?: () => void;
+    onNavigatePage?: (page: 'live_navigation' | 'data_management') => void;
     onStateChange?: (state: SchedulingPageState) => void;
     evaluationData?: EvaluationData | null;
     setEvaluationData?: (val: React.SetStateAction<EvaluationData | null>) => void;
     onSaveProject?: () => void;
     hasUnsavedChanges?: boolean;
+    projectId?: string;
     projectName?: string;
 }
 
@@ -79,20 +87,20 @@ interface ColumnDef {
 }
 
 const DEFAULT_COLUMNS: ColumnDef[] = [
-    { key: 'DUREE', label: 'DUREE', visible: true, width: 70 },
-    { key: 'DISCIPLINE', label: 'DISCIPLINE', visible: true, width: 100 },
-    { key: 'Nom Equipement', label: 'NOM EQUIPEMENT', visible: false, width: 120 },
-    { key: 'FAMILLE', label: 'FAMILLE', visible: false, width: 100 },
-    { key: 'Type de Maintenance', label: 'TYPE MAINT.', visible: false, width: 100 },
-    { key: 'EFFECTIF', label: 'EFFECTIF', visible: true, width: 70 },
-    { key: 'GLOBAL TASKS', label: 'GLOBAL TASKS', visible: true, width: 300, isSystem: true },
-    { key: 'Heures-Homme', label: 'H-H', visible: true, width: 70 },
-    { key: 'START DATE', label: 'START DATE', visible: true, width: 130 },
-    { key: 'END DATE', label: 'END DATE', visible: true, width: 130 },
-    { key: 'TYPE D\'EQUIPE', label: "TYPE D'EQUIPE", visible: true, width: 100 },
-    { key: 'predecessor', label: 'PRED.', visible: true, width: 80 },
+    { key: 'DUREE', label: 'DURÉE', visible: true, width: 82 },
+    { key: 'DISCIPLINE', label: 'DISCIPLINE', visible: true, width: 126 },
+    { key: 'Nom Equipement', label: 'ÉQUIPEMENT', visible: false, width: 150 },
+    { key: 'FAMILLE', label: 'FAMILLE', visible: false, width: 110 },
+    { key: 'Type de Maintenance', label: 'MAINTENANCE', visible: false, width: 110 },
+    { key: 'EFFECTIF', label: 'EFF.', visible: true, width: 72 },
+    { key: 'GLOBAL TASKS', label: 'TÂCHE', visible: true, width: 340, isSystem: true },
+    { key: 'Heures-Homme', label: 'H-H', visible: true, width: 86 },
+    { key: 'START DATE', label: 'DÉBUT', visible: true, width: 108 },
+    { key: 'END DATE', label: 'FIN', visible: true, width: 108 },
+    { key: 'TYPE D\'EQUIPE', label: 'ÉQUIPE', visible: true, width: 128 },
+    { key: 'predecessor', label: 'PRÉD.', visible: true, width: 80 },
     { key: 'Successor', label: 'SUCC.', visible: false, width: 80 },
-    { key: 'OT', label: 'OT', visible: false, width: 80 },
+    { key: 'OT', label: 'OT', visible: false, width: 84 },
     { key: 'AVIS', label: 'AVIS', visible: false, width: 80 },
     { key: 'Préparatifs', label: 'PRÉPARATIFS', visible: false, width: 150 },
     { key: 'COMMENTAIRE HSE', label: 'HSE', visible: false, width: 80 },
@@ -164,32 +172,24 @@ const SchedulingHeader: React.FC<{
     onStartScheduling?: () => void;
     onBack: () => void;
     onNavigateToPortal?: () => void;
+    onNavigatePage?: (page: 'live_navigation' | 'data_management') => void;
     progressPercent?: number;
     projectName?: string;
     onSaveProject?: () => void;
     hasUnsavedChanges?: boolean;
-}> = ({ activeStep, onNavigate, isResultsEnabled, onModifyParams, onStartScheduling, onBack, onNavigateToPortal, progressPercent = 0, projectName, onSaveProject, hasUnsavedChanges }) => {
-    const [isMenuOpen, setIsMenuOpen] = React.useState(false);
-    const menuRef = React.useRef<HTMLDivElement>(null);
-
-    React.useEffect(() => {
-        function handleClickOutside(event: MouseEvent) {
-            if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-                setIsMenuOpen(false);
-            }
-        }
-        document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, []);
-
+    shutdownStart?: string;
+    shutdownEnd?: string;
+}> = ({ activeStep, onNavigate, isResultsEnabled, onModifyParams, onBack, onNavigateToPortal, onNavigatePage, progressPercent = 0, projectName, onSaveProject, hasUnsavedChanges, shutdownStart, shutdownEnd }) => {
     return (
         <header className="bg-[#0c0c0e]/80 backdrop-blur-3xl border-b border-white/[0.08] px-4 lg:px-6 py-3.5 flex items-center justify-between gap-3 sticky top-0 z-50 shadow-[0_10px_40px_rgba(0,0,0,0.4)]">
             <div className="flex items-center gap-3 min-w-0 shrink">
                 <button
-                    onClick={onBack}
-                    className="group w-10 h-10 shrink-0 flex items-center justify-center rounded-2xl bg-white/[0.03] border border-white/10 text-slate-400 hover:text-white hover:bg-white/10 hover:border-white/20 transition-all active:scale-95 shadow-lg"
+                    onClick={onNavigateToPortal || onBack}
+                    title="Retour au Project Hub"
+                    className="group h-10 px-3 shrink-0 flex items-center gap-1.5 rounded-2xl bg-white/[0.04] border border-white/10 text-slate-300 hover:text-white hover:bg-white/10 hover:border-emerald-500/40 transition-all active:scale-95 shadow-lg"
                 >
-                    <ChevronLeft className="w-5 h-5 transition-transform group-hover:-translate-x-0.5" />
+                    <ChevronLeft className="w-4 h-4 text-emerald-400 transition-transform group-hover:-translate-x-0.5" />
+                    <span className="text-[11px] font-black tracking-wide hidden sm:inline">Project Hub</span>
                 </button>
                 <div className="flex flex-col gap-0.5 min-w-0 max-w-[170px] xl:max-w-[240px] 2xl:max-w-none">
                     <div className="flex items-center gap-2">
@@ -259,11 +259,28 @@ const SchedulingHeader: React.FC<{
                     disabled={!isResultsEnabled}
                     onClick={() => onNavigate('results')}
                 />
+                {onNavigatePage && (
+                    <>
+                        <div className="w-px h-5 bg-white/10 mx-1 shrink-0" />
+                        <NavButton
+                            active={false}
+                            icon={<MapPin className="w-3.5 h-3.5 text-sky-400" />}
+                            label="Live Map"
+                            onClick={() => onNavigatePage('live_navigation')}
+                        />
+                        <NavButton
+                            active={false}
+                            icon={<Database className="w-3.5 h-3.5 text-emerald-400" />}
+                            label="Données"
+                            onClick={() => onNavigatePage('data_management')}
+                        />
+                    </>
+                )}
             </div>
 
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
                 {activeStep === 'scheduling' && (
-                    <div className="flex items-center gap-2.5 bg-slate-800/50 px-2.5 py-1 rounded-xl border border-white/5 shadow-inner" title={`Avancement Ordonnancement: ${Math.round(progressPercent)}%`}>
+                    <div className="flex items-center gap-2 bg-slate-800/50 px-2.5 py-1 rounded-xl border border-white/5 shadow-inner" title={`Avancement Ordonnancement: ${Math.round(progressPercent)}%`}>
                         <div className="relative w-9 h-9 flex items-center justify-center shrink-0">
                             <svg className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
                                 <circle cx="18" cy="18" r="16" fill="none" className="stroke-slate-700" strokeWidth="3" />
@@ -277,8 +294,8 @@ const SchedulingHeader: React.FC<{
                         </div>
                     </div>
                 )}
-                
-                {/* SAUVEGARDER BUTTON - Relocated and Redesigned */}
+
+                {/* SAUVEGARDER BUTTON */}
                 {onSaveProject && (
                     <button
                         onClick={onSaveProject}
@@ -296,37 +313,22 @@ const SchedulingHeader: React.FC<{
                     </button>
                 )}
 
-                <div className="flex items-center" ref={menuRef}>
-                    <div className="relative">
-                        <button
-                            onClick={() => setIsMenuOpen(!isMenuOpen)}
-                            className={`w-11 h-11 flex items-center justify-center rounded-2xl border transition-all active:scale-95 shadow-lg ${isMenuOpen ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400' : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white hover:bg-white/10 hover:border-white/20'}`}
-                        >
-                            {isMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-                        </button>
-
-                        {isMenuOpen && (
-                            <div className="absolute right-0 top-full mt-2 w-64 bg-slate-900/95 border border-slate-700/50 rounded-xl shadow-2xl overflow-hidden animate-fade-in divide-y divide-white/5 backdrop-blur-xl z-[100]">
-                                {onNavigateToPortal && (
-                                    <button onClick={() => { onNavigateToPortal(); setIsMenuOpen(false); }} className="w-full text-left px-5 py-3.5 hover:bg-white/5 text-slate-300 hover:text-white transition-colors text-[10px] font-black uppercase tracking-widest flex items-center justify-between group/item">
-                                        <span className="flex items-center gap-2">
-                                            <svg className="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" /></svg>
-                                            Portail de Contrôle
-                                        </span>
-                                        <svg className="w-3.5 h-3.5 opacity-0 -translate-x-2 group-hover/item:opacity-100 group-hover/item:translate-x-0 transition-all" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M9 5l7 7-7 7" /></svg>
-                                    </button>
-                                )}
-                                <button onClick={() => { onModifyParams(); setIsMenuOpen(false); }} className="w-full text-left px-5 py-3.5 hover:bg-white/5 text-slate-300 hover:text-white transition-colors text-[10px] font-black uppercase tracking-widest flex items-center justify-between group/item">
-                                    <span className="flex items-center gap-2">
-                                        <svg className="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" /></svg>
-                                        Paramètres
-                                    </span>
-                                    <svg className="w-3.5 h-3.5 opacity-0 -translate-x-2 group-hover/item:opacity-100 group-hover/item:translate-x-0 transition-all" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M9 5l7 7-7 7" /></svg>
-                                </button>
-                            </div>
-                        )}
-                    </div>
-                </div>
+                {/* PARAMÈTRES DIRECT BUTTON (no hidden dropdown) */}
+                <button
+                    type="button"
+                    onClick={onModifyParams}
+                    title="Paramètres du projet & fenêtre d'arrêt"
+                    className={`w-11 h-11 flex items-center justify-center rounded-2xl border transition-all active:scale-95 shadow-lg ${
+                        activeStep === 'setup'
+                            ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                            : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white hover:bg-white/10 hover:border-white/20'
+                    }`}
+                >
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round">
+                        <circle cx="12" cy="12" r="3" />
+                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                    </svg>
+                </button>
             </div>
         </header>
     );
@@ -1357,7 +1359,8 @@ const SetupStep: React.FC<{
             }
         }, []);
 
-        const isConfirmDisabled = isLoading || (!isScratchMode && !file);
+        const hasExistingTasks = (initialState?.tasks?.length ?? 0) > 0;
+        const isConfirmDisabled = isLoading || (!isScratchMode && !file && !hasExistingTasks);
         const buttonText = initialState ? 'Mouvementer le Projet' : (isScratchMode ? 'Générer l\'Espace' : 'Lancer l\'Analyse');
 
         return (
@@ -1446,30 +1449,45 @@ const SetupStep: React.FC<{
                                     <div className="h-px flex-1 bg-white/5" />
                                 </div>
                                 {!file ? (
-                                    <div
-                                        onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
-                                        className={`group relative flex flex-col items-center justify-center p-14 rounded-[2rem] transition-all cursor-pointer overflow-hidden border-2 border-dashed ${isDragging
-                                            ? 'border-emerald-500 bg-emerald-500/5 shadow-[0_0_40px_rgba(16,185,129,0.2)]'
-                                            : 'border-white/8 hover:border-emerald-500/40 hover:bg-white/[0.02] bg-white/[0.01]'
-                                            }`}
-                                        onClick={() => document.getElementById('file-input-cold')?.click()}
-                                    >
-                                        {/* Scan sweep */}
-                                        <div className="absolute inset-0 bg-gradient-to-b from-emerald-500/0 via-emerald-500/5 to-emerald-500/0 -translate-y-full group-hover:animate-scan pointer-events-none" />
-                                        {/* Corner accents */}
-                                        <div className="absolute top-4 left-4 w-5 h-5 border-t-2 border-l-2 border-emerald-500/20 group-hover:border-emerald-500/60 transition-colors rounded-tl-lg" />
-                                        <div className="absolute top-4 right-4 w-5 h-5 border-t-2 border-r-2 border-emerald-500/20 group-hover:border-emerald-500/60 transition-colors rounded-tr-lg" />
-                                        <div className="absolute bottom-4 left-4 w-5 h-5 border-b-2 border-l-2 border-emerald-500/20 group-hover:border-emerald-500/60 transition-colors rounded-bl-lg" />
-                                        <div className="absolute bottom-4 right-4 w-5 h-5 border-b-2 border-r-2 border-emerald-500/20 group-hover:border-emerald-500/60 transition-colors rounded-br-lg" />
+                                    <div className="space-y-3">
+                                        {hasExistingTasks && (
+                                            <div className="bg-emerald-500/8 border border-emerald-500/25 px-5 py-3.5 rounded-2xl flex items-center justify-between gap-3">
+                                                <div className="flex items-center gap-3 min-w-0">
+                                                    <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0 text-emerald-400">
+                                                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M5 13l4 4L19 7" /></svg>
+                                                    </div>
+                                                    <div className="min-w-0">
+                                                        <p className="text-xs font-black text-emerald-300 truncate">Données actuelles chargées ({initialState?.tasks?.length} tâches)</p>
+                                                        <p className="text-[10px] text-slate-400">Déposez un nouveau fichier pour remplacer les données, ou modifiez uniquement les dates ci-dessous.</p>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        )}
+                                        <div
+                                            onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
+                                            className={`group relative flex flex-col items-center justify-center p-14 rounded-[2rem] transition-all cursor-pointer overflow-hidden border-2 border-dashed ${isDragging
+                                                ? 'border-emerald-500 bg-emerald-500/5 shadow-[0_0_40px_rgba(16,185,129,0.2)]'
+                                                : 'border-white/8 hover:border-emerald-500/40 hover:bg-white/[0.02] bg-white/[0.01]'
+                                                }`}
+                                            onClick={() => document.getElementById('file-input-cold')?.click()}
+                                        >
+                                            {/* Scan sweep */}
+                                            <div className="absolute inset-0 bg-gradient-to-b from-emerald-500/0 via-emerald-500/5 to-emerald-500/0 -translate-y-full group-hover:animate-scan pointer-events-none" />
+                                            {/* Corner accents */}
+                                            <div className="absolute top-4 left-4 w-5 h-5 border-t-2 border-l-2 border-emerald-500/20 group-hover:border-emerald-500/60 transition-colors rounded-tl-lg" />
+                                            <div className="absolute top-4 right-4 w-5 h-5 border-t-2 border-r-2 border-emerald-500/20 group-hover:border-emerald-500/60 transition-colors rounded-tr-lg" />
+                                            <div className="absolute bottom-4 left-4 w-5 h-5 border-b-2 border-l-2 border-emerald-500/20 group-hover:border-emerald-500/60 transition-colors rounded-bl-lg" />
+                                            <div className="absolute bottom-4 right-4 w-5 h-5 border-b-2 border-r-2 border-emerald-500/20 group-hover:border-emerald-500/60 transition-colors rounded-br-lg" />
 
-                                        <div className="w-16 h-16 bg-white/[0.04] border border-white/10 rounded-2xl flex items-center justify-center mb-5 group-hover:scale-110 group-hover:border-emerald-500/40 group-hover:shadow-[0_0_30px_rgba(16,185,129,0.2)] transition-all duration-500">
-                                            <svg xmlns="http://www.w3.org/2000/svg" className="h-7 w-7 text-slate-500 group-hover:text-emerald-400 transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                                                <path strokeLinecap="round" strokeLinejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M12 15v-6m0 0l-3 3m3-3l3 3" />
-                                            </svg>
+                                            <div className="w-16 h-16 bg-white/[0.04] border border-white/10 rounded-2xl flex items-center justify-center mb-5 group-hover:scale-110 group-hover:border-emerald-500/40 group-hover:shadow-[0_0_30px_rgba(16,185,129,0.2)] transition-all duration-500">
+                                                <svg xmlns="http://www.w3.org/2000/svg" className="h-7 w-7 text-slate-500 group-hover:text-emerald-400 transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M12 15v-6m0 0l-3 3m3-3l3 3" />
+                                                </svg>
+                                            </div>
+                                            <span className="text-white font-black uppercase text-[10px] tracking-[0.3em] group-hover:text-emerald-400 transition-colors mb-1.5">{hasExistingTasks ? 'Remplacer le fichier Excel' : 'Déposer le fichier'}</span>
+                                            <span className="text-slate-600 font-mono text-[9px] uppercase tracking-widest">Ou cliquer pour parcourir · .xlsx .xls</span>
+                                            <input id="file-input-cold" type="file" className="hidden" accept=".xlsx, .xls" onChange={(e) => handleFileChange(e.target.files)} />
                                         </div>
-                                        <span className="text-white font-black uppercase text-[10px] tracking-[0.3em] group-hover:text-emerald-400 transition-colors mb-1.5">Déposer le fichier</span>
-                                        <span className="text-slate-600 font-mono text-[9px] uppercase tracking-widest">Ou cliquer pour parcourir · .xlsx .xls</span>
-                                        <input id="file-input-cold" type="file" className="hidden" accept=".xlsx, .xls" onChange={(e) => handleFileChange(e.target.files)} />
                                     </div>
                                 ) : (
                                     <div className="bg-emerald-500/5 border border-emerald-500/20 p-5 rounded-[2rem] flex items-center justify-between gap-4 shadow-[0_0_30px_rgba(16,185,129,0.08)]">
@@ -1590,11 +1608,13 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
     filters,
     setFilters,
     onNavigateToPortal,
+    onNavigatePage,
     onStateChange,
     onSaveProject,
     hasUnsavedChanges,
     evaluationData,
     setEvaluationData,
+    projectId,
     projectName
 }) => {
     const [step, setStep] = useState<'setup' | 'dashboard' | 'scheduling' | 'readiness' | 'pdr' | 'cost' | 'health'>(() => {
@@ -1604,7 +1624,18 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
         // that strips scheduling-config fields), fall back to 'setup' so the user can re-upload.
         return (initialState && initialState.shutdownParams) ? 'dashboard' : 'setup';
     });
-    const [tasks, setTasks] = useState<SchedulingTaskData[]>(initialState?.tasks ?? []);
+    const normalizeTasksManHours = (list: SchedulingTaskData[]): SchedulingTaskData[] => {
+        const needsFix = list.some(t => !(Number(t['Heures-Homme']) > 0) && (Number(t.DUREE) || 0) > 0);
+        if (!needsFix) return list;
+        return list.map(t => {
+            const hh = Number(t['Heures-Homme']);
+            if (hh > 0) return t;
+            const computed = parseFloat(((Number(t.DUREE) || 0) * Math.max(1, Number(t.EFFECTIF) || 1)).toFixed(2));
+            return computed > 0 ? { ...t, 'Heures-Homme': computed } : t;
+        });
+    };
+
+    const [tasks, setTasks] = useState<SchedulingTaskData[]>(() => normalizeTasksManHours(initialState?.tasks ?? []));
     const [pdrItems, setPdrItems] = useState<PDRItem[]>(initialState?.pdrItems ?? []);
     const [history, setHistory] = useState<SchedulingTaskData[][]>([]);
     const [redoHistory, setRedoHistory] = useState<SchedulingTaskData[][]>([]);
@@ -1612,6 +1643,83 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
     const [currentFile, setCurrentFile] = useState<File | null>(initialState?.currentFile ?? null);
     const [dailyDurationLimit, setDailyDurationLimit] = useState(initialState?.dailyDurationLimit && initialState.dailyDurationLimit > 0 ? initialState.dailyDurationLimit : 12);
     const [shiftStartTime, setShiftStartTime] = useState(initialState?.shiftStartTime ?? '07:00');
+    const calendarStorageKey = useMemo(
+        () => `planex_calendars_${projectId || projectName || 'default'}`,
+        [projectId, projectName]
+    );
+
+    const [calendars, setCalendars] = useState<WorkCalendar[]>(() => {
+        if (initialState?.calendars && initialState.calendars.length > 0) return initialState.calendars;
+        try {
+            const raw = localStorage.getItem(`planex_calendars_${projectId || projectName || 'default'}`);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed?.calendars) && parsed.calendars.length > 0) {
+                    return parsed.calendars;
+                }
+            }
+        } catch { }
+        const refYear = initialState?.shutdownParams?.shutdownStart
+            ? new Date(initialState.shutdownParams.shutdownStart).getFullYear()
+            : new Date().getFullYear();
+        return createDefaultCalendars(isNaN(refYear) ? new Date().getFullYear() : refYear);
+    });
+    const [defaultCalendarId, setDefaultCalendarId] = useState<string>(() => {
+        if (initialState?.defaultCalendarId) return initialState.defaultCalendarId;
+        try {
+            const raw = localStorage.getItem(`planex_calendars_${projectId || projectName || 'default'}`);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (typeof parsed?.defaultCalendarId === 'string' && parsed.defaultCalendarId) {
+                    return parsed.defaultCalendarId;
+                }
+            }
+        } catch { }
+        return 'cal_12h_7d';
+    });
+    const [isCalendarManagerOpen, setIsCalendarManagerOpen] = useState(false);
+    const preFlightStorageKey = `planex_preflight_ok_${projectId || projectName || 'default'}`;
+    const [isPreFlightConfirmed, setIsPreFlightConfirmed] = useState<boolean>(() => {
+        try {
+            return localStorage.getItem(`planex_preflight_ok_${projectId || projectName || 'default'}`) === '1';
+        } catch {
+            return false;
+        }
+    });
+    const [isPreFlightModalOpen, setIsPreFlightModalOpen] = useState(false);
+    const [pendingOpenSchedulingAfterPreFlight, setPendingOpenSchedulingAfterPreFlight] = useState(false);
+
+    const handleConfirmPreFlight = (openSchedulingAfter: boolean) => {
+        setIsPreFlightConfirmed(true);
+        try {
+            localStorage.setItem(preFlightStorageKey, '1');
+        } catch { }
+        setIsPreFlightModalOpen(false);
+        if (openSchedulingAfter) {
+            setPendingOpenSchedulingAfterPreFlight(false);
+            setIsSchedulingModalOpen(true);
+        }
+    };
+
+    const handleRequestOpenScheduling = () => {
+        const hasScheduledTasks = tasks.some(t => t.isScheduled);
+        const selectedHaveCalendars =
+            selectedTaskIds.length > 0 &&
+            selectedTaskIds.every(id => Boolean(tasks.find(t => t.id === id)?.calendarId));
+
+        if (!isPreFlightConfirmed && !hasScheduledTasks && !selectedHaveCalendars) {
+            setPendingOpenSchedulingAfterPreFlight(true);
+            setIsPreFlightModalOpen(true);
+            return;
+        }
+        setIsSchedulingModalOpen(true);
+    };
+    const [isFlowStudioOpen, setIsFlowStudioOpen] = useState(false);
+    const [schedulingPrefill, setSchedulingPrefill] = useState<{
+        predecessorIds: number[];
+        relation: 'FS' | 'SS';
+    } | null>(null);
+    const [calendarPickerTarget, setCalendarPickerTarget] = useState<{ taskIds: number[]; title: string; skippedScheduledCount: number } | null>(null);
     const [internalEvaluationData, setInternalEvaluationData] = useState<EvaluationData | null>(evaluationData || initialState?.evaluationData || null);
     const [costData, setCostData] = useState<CompanyCost[]>(initialState?.costData ?? []);
     // New multi-sheet domain state
@@ -1660,7 +1768,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
     // Sync tasks from external changes (DataManagementPage). Safe because when SchedulingPage calls
     // onStateChange with its current tasks, the reference is identical — React won't re-render.
     useEffect(() => {
-        if (initialState?.tasks !== undefined) setTasks(initialState.tasks);
+        if (initialState?.tasks !== undefined) setTasks(normalizeTasksManHours(initialState.tasks));
     }, [initialState?.tasks]);
 
     const [alertConfig, setAlertConfig] = useState<{ isOpen: boolean; title: string; message: string }>({
@@ -1672,6 +1780,15 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
     const showAlert = (title: string, message: string) => {
         setAlertConfig({ isOpen: true, title, message });
     };
+
+    // Persist calendars immediately per project so reloads, HMR, or fast tab switches never lose calendar edits
+    useEffect(() => {
+        try {
+            if (calendars && calendars.length > 0) {
+                localStorage.setItem(calendarStorageKey, JSON.stringify({ calendars, defaultCalendarId }));
+            }
+        } catch { }
+    }, [calendarStorageKey, calendars, defaultCalendarId]);
 
     // --- Sync back to global state (debounced 300ms to avoid firing on every keystroke) ---
     const stateChangePendingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1687,6 +1804,8 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 filters,
                 dailyDurationLimit,
                 shiftStartTime,
+                calendars,
+                defaultCalendarId,
                 evaluationData: internalEvaluationData || undefined,
                 costData,
                 costHubEntries,
@@ -1698,7 +1817,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
             });
         }, 1200);
         return () => { if (stateChangePendingRef.current) clearTimeout(stateChangePendingRef.current); };
-    }, [tasks, pdrItems, shutdownParams, currentFile, filters, dailyDurationLimit, shiftStartTime, onStateChange, internalEvaluationData, costData, costHubEntries, scaffoldingRecords, handlingRecords, permitRecords, simopsRecords, mapTasks]);
+    }, [tasks, pdrItems, shutdownParams, currentFile, filters, dailyDurationLimit, shiftStartTime, calendars, defaultCalendarId, onStateChange, internalEvaluationData, costData, costHubEntries, scaffoldingRecords, handlingRecords, permitRecords, simopsRecords, mapTasks]);
 
     const [error, setError] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(false);
@@ -1718,6 +1837,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
     // ----------------
 
     const [selectedTaskIds, setSelectedTaskIds] = useState<number[]>([]);
+    const [planningSubTab, setPlanningSubTab] = useState<'tasks' | 'teams'>('tasks');
     const [lastScheduledTaskId, setLastScheduledTaskId] = useState<number | null>(null);
     const [isSchedulingModalOpen, setIsSchedulingModalOpen] = useState(false);
     const [isTeamTasksModalOpen, setIsTeamTasksModalOpen] = useState(false);
@@ -1744,7 +1864,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
     const keyEventHeaderCheckboxRef = useRef<HTMLInputElement>(null);
     const [renameConfirmState, setRenameConfirmState] = useState<{ isOpen: boolean; discipline: string; oldName: string; newName: string; } | null>(null);
     const [isLiveSchedulingOpen, setIsLiveSchedulingOpen] = useState(false);
-    const [notification, setNotification] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+    const [notification, setNotification] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
     const [manpowerConflict, setManpowerConflict] = useState<{ isOpen: boolean; conflicts: Record<string, number[]>; onConfirm: (resolutions: Record<string, number>) => void; } | null>(null);
     const [unlinkConfirm, setUnlinkConfirm] = useState<{ isOpen: boolean; targetTask: SchedulingTaskData; combinedTasks: SchedulingTaskData[]; successors: SchedulingTaskData[]; forceUnlink: () => void; shiftForwardUnlink: () => void; } | null>(null);
 
@@ -1771,6 +1891,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
         return DEFAULT_COLUMNS;
     });
     const [isColumnMenuOpen, setIsColumnMenuOpen] = useState(false);
+    const [isFilterDrawerOpen, setIsFilterDrawerOpen] = useState(false);
     const columnMenuRef = useRef<HTMLDivElement>(null);
 
     // --- VIRTUALIZATION STATE ---
@@ -2078,18 +2199,29 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
         setIsDeleteConfirmOpen(false);
     }, [selectedTaskIds, updateTasks]);
 
-    const executeTeamRename = () => {
-        if (!renameConfirmState) return;
-        const { discipline, oldName, newName } = renameConfirmState;
+    const applyTeamRename = (discipline: string, oldName: string, newName: string) => {
         updateTasks(currentTasks =>
             currentTasks.map(task => {
-                if (task.DISCIPLINE === discipline && task["TYPE D'EQUIPE"] === oldName) {
-                    return {
-                        ...task,
-                        "TYPE D'EQUIPE": newName,
-                    };
+                if (task.DISCIPLINE !== discipline) return task;
+                let changed = false;
+                let nextTeamType = task["TYPE D'EQUIPE"];
+                if (nextTeamType === oldName) {
+                    nextTeamType = newName;
+                    changed = true;
                 }
-                return task;
+                let nextShifts = task.shiftAssignments;
+                if (Array.isArray(task.shiftAssignments) && task.shiftAssignments.some(s => s.teamType === oldName)) {
+                    nextShifts = task.shiftAssignments.map(s =>
+                        s.teamType === oldName ? { ...s, teamType: newName } : s
+                    );
+                    changed = true;
+                }
+                if (!changed) return task;
+                return {
+                    ...task,
+                    "TYPE D'EQUIPE": nextTeamType,
+                    ...(nextShifts ? { shiftAssignments: nextShifts } : {}),
+                };
             })
         );
         const oldKey = `${discipline} ${oldName}`;
@@ -2102,6 +2234,12 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 return newState;
             });
         }
+    };
+
+    const executeTeamRename = () => {
+        if (!renameConfirmState) return;
+        const { discipline, oldName, newName } = renameConfirmState;
+        applyTeamRename(discipline, oldName, newName);
         setRenameConfirmState(null);
     };
 
@@ -2114,7 +2252,10 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
         const isDuplicate = tasks.some(t =>
             t.isScheduled &&
             t.DISCIPLINE === discipline &&
-            t["TYPE D'EQUIPE"] === trimmedNewName
+            (
+                t["TYPE D'EQUIPE"] === trimmedNewName ||
+                (Array.isArray(t.shiftAssignments) && t.shiftAssignments.some(s => s.teamType === trimmedNewName))
+            )
         );
 
         if (isDuplicate) {
@@ -2122,13 +2263,8 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
             return false;
         }
 
-        setRenameConfirmState({
-            isOpen: true,
-            discipline,
-            oldName: oldPartialName,
-            newName: trimmedNewName,
-        });
-
+        // Apply rename immediately without confirmation modal
+        applyTeamRename(discipline, oldPartialName, trimmedNewName);
         return true;
     };
 
@@ -2174,32 +2310,36 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
             // Remove internal system objects, arrays and redundant calculated fields
             const keysToRemove = [
                 'pdrItems', 'scaffoldingRecords', 'handlingRecords', 'permitRecords', 'simopsRecords',
+                'shiftAssignments', // Exported cleanly in dedicated "Rotations & Shifts" sheet
                 'meta', 'history', 'isLastForTeam', 'isCritical', 'multiDisciplineId',
                 'COST_TYPE', 'TASK_COST', 'MO_HH_COST', 'PRESTATION_COST', 'SCAFFOLDING_COST',
                 'HANDLING_COST', 'PDR COST', 'TOTAL_COST', 'TOTAL TASK COST',
-                // Domain flags (Note: ADRPT is kept as per user request)
+                'MO Required', 'MO Readiness', 'ADRPT Required', 'ADRPT Readiness',
                 'Scaffolding Required', 'Scaffolding Readiness', 'Handling required', 'Handling Readiness',
                 'permisTravailHauteur', 'permis Travail Hauteur Readiness',
                 'permisFeu', 'permis Feu Readiness',
                 'permisPenetration', 'permis Penetration Readiness',
                 'permisLevage', 'permis Levage Readiness',
                 'permisExcavation', 'permis Excavation Readiness',
-                // Financial & Geolocation Redundancy
                 'PRICE FOR HH', 'MANUAL PRICE', 'Scaffolding manual Price', 'Handling manual Price',
-                'POSTE DESCRIPTION', 'Latitude', 'Longitude',
-                // Preparation & HSE Redundancy
-                'Préparatifs', 'Préparatifs Readiness', 'COMMENTAIRE HSE',
-                // Detailed Dependency Fragments (Observed to be empty)
+                'POSTE DESCRIPTION',
+                'Préparatifs', 'Préparatifs Readiness',
                 'predecessorsByName', 'successorsByName'
             ];
             keysToRemove.forEach(key => delete taskToExport[key]);
 
-            // Professional Renaming & Ensuring existence for specific columns
-            taskToExport["Poste Number"] = task["POSTE NUMBER"] || '';
+            // Direct pricing & mode columns
             taskToExport["Quantité"] = task.QT !== undefined ? task.QT : 0;
+            taskToExport["Prix U"] = task["Prix U"] !== undefined ? task["Prix U"] : 0;
             taskToExport["Additional Cost"] = task["Additional Cost"] || 0;
+            taskToExport["Unite"] = task.Unite || '';
+            taskToExport["Latitude"] = task.Latitude ?? '';
+            taskToExport["Longitude"] = task.Longitude ?? '';
+            taskToExport["COMMENTAIRE HSE"] = task["COMMENTAIRE HSE"] || 0;
+            taskToExport["mode"] = task.mode || '';
+            taskToExport["calendarId"] = task.calendarId || '';
 
-            // Remove the old/technical versions of these keys
+            // Remove old legacy keys
             delete taskToExport.QT;
             delete taskToExport["POSTE NUMBER"];
 
@@ -2212,6 +2352,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
             return {
                 "OT REFERENCE": pdr.OT,
                 "DESIGNATION": pdr.sparePart,
+                "TYPE": pdr.type || '',
                 "READINESS": pdr.readiness === 1 ? 'READY' : 'MISSING',
                 "STATUT LOGISTIQUE": pdr.status || 'Non défini',
                 "UNITE": pdr.unite || 'U',
@@ -2359,6 +2500,38 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 ? thrTasksList.map(t => ({ "OT": t.OT }))
                 : [{ "OT": "(aucune donnée)" }];
             XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(thrRows), "THR");
+
+            // ── Sheet 10: Rotations & Shifts (preserves exact 24H alternating teams & Regular daily blocks) ──
+            const rotationRows: any[] = [];
+            tasks.forEach(t => {
+                if (t.isScheduled && t.shiftAssignments && t.shiftAssignments.length > 0) {
+                    t.shiftAssignments.forEach(s => {
+                        const sStart = s.startTime instanceof Date ? s.startTime : new Date(s.startTime);
+                        const sEnd = s.endTime instanceof Date ? s.endTime : new Date(s.endTime);
+                        rotationRows.push({
+                            "Task ID": t.id,
+                            "OT": t.OT || '',
+                            "Tâche": t['GLOBAL TASKS'] || '',
+                            "Discipline": t.DISCIPLINE || '',
+                            "Mode": t.mode || '24H',
+                            "Shift #": s.shiftIndex,
+                            "Slot": (s as any).slotIndex ?? '',
+                            "Équipe": s.teamType,
+                            "Début": !isNaN(sStart.getTime()) ? sStart.toISOString() : '',
+                            "Fin": !isNaN(sEnd.getTime()) ? sEnd.toISOString() : '',
+                            "Durée (h)": s.durationH,
+                            "Effectif": s.manpower || t.EFFECTIF || 1,
+                        });
+                    });
+                }
+            });
+            const wsRotations = XLSX.utils.json_to_sheet(
+                rotationRows.length > 0
+                    ? rotationRows
+                    : [{ "Task ID": "", "OT": "(aucune rotation)", "Tâche": "", "Discipline": "", "Mode": "", "Shift #": "", "Slot": "", "Équipe": "", "Début": "", "Fin": "", "Durée (h)": "", "Effectif": "" }]
+            );
+            wsRotations['!cols'] = [{ wch: 10 }, { wch: 14 }, { wch: 42 }, { wch: 16 }, { wch: 8 }, { wch: 9 }, { wch: 7 }, { wch: 18 }, { wch: 24 }, { wch: 24 }, { wch: 11 }, { wch: 10 }];
+            XLSX.utils.book_append_sheet(workbook, wsRotations, "Rotations & Shifts");
 
             XLSX.writeFile(workbook, `PlanneX_Export_Complet_${new Date().toISOString().split('T')[0]}.xlsx`);
         } catch (e) {
@@ -2778,9 +2951,18 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                     if (!isNaN(newShutdownStartDate.getTime())) {
                         const delta = newShutdownStartDate.getTime() - detectedStartDate.getTime();
                         if (Math.abs(delta) > 1000) {
-                            tasksToSet = parsedTasks.map(task => {
+                            tasksToSet = tasksToSet.map(task => {
                                 if (task.isScheduled && task['START DATE'] && task['END DATE']) {
-                                    return { ...task, 'START DATE': new Date(task['START DATE'].getTime() + delta), 'END DATE': new Date(task['END DATE'].getTime() + delta), } as SchedulingTaskData;
+                                    return {
+                                        ...task,
+                                        'START DATE': new Date(task['START DATE'].getTime() + delta),
+                                        'END DATE': new Date(task['END DATE'].getTime() + delta),
+                                        shiftAssignments: task.shiftAssignments?.map(s => ({
+                                            ...s,
+                                            startTime: new Date(new Date(s.startTime).getTime() + delta),
+                                            endTime: new Date(new Date(s.endTime).getTime() + delta),
+                                        })),
+                                    } as SchedulingTaskData;
                                 }
                                 return task;
                             });
@@ -2802,24 +2984,42 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                     pdrCount: parsedPdrItems?.length || 0
                 });
 
-            } else if (tasks.length > 0 && shutdownParams && params.shutdownStart !== shutdownParams.shutdownStart) {
-                const oldStartDate = new Date(shutdownParams.shutdownStart); const newStartDate = new Date(params.shutdownStart);
-                if (isNaN(oldStartDate.getTime()) || isNaN(newStartDate.getTime())) throw new Error("Date invalide.");
-                const delta = newStartDate.getTime() - oldStartDate.getTime();
-                const updatedTasks = tasks.map(task => { if (task.isScheduled && task['START DATE'] && task['END DATE']) { return { ...task, 'START DATE': new Date(new Date(task['START DATE']).getTime() + delta), 'END DATE': new Date(new Date(task['END DATE']).getTime() + delta), }; } return task; });
-                updateTasks(() => updatedTasks);
+            } else if (tasks.length > 0) {
+                if (shutdownParams && params.shutdownStart !== shutdownParams.shutdownStart) {
+                    const oldStartDate = new Date(shutdownParams.shutdownStart); const newStartDate = new Date(params.shutdownStart);
+                    if (isNaN(oldStartDate.getTime()) || isNaN(newStartDate.getTime())) throw new Error("Date invalide.");
+                    const delta = newStartDate.getTime() - oldStartDate.getTime();
+                    const updatedTasks = tasks.map(task => {
+                        if (task.isScheduled && task['START DATE'] && task['END DATE']) {
+                            return {
+                                ...task,
+                                'START DATE': new Date(new Date(task['START DATE']).getTime() + delta),
+                                'END DATE': new Date(new Date(task['END DATE']).getTime() + delta),
+                                shiftAssignments: task.shiftAssignments?.map(s => ({
+                                    ...s,
+                                    startTime: new Date(new Date(s.startTime).getTime() + delta),
+                                    endTime: new Date(new Date(s.endTime).getTime() + delta),
+                                })),
+                            };
+                        }
+                        return task;
+                    });
+                    updateTasks(() => updatedTasks);
+                }
 
-                // Clear intervals if skipping file load
+                // Clear intervals and navigate immediately to dashboard (no file to parse)
                 if (fakeProgressIntervalRef.current) clearInterval(fakeProgressIntervalRef.current);
                 if (logCycleIntervalRef.current) clearInterval(logCycleIntervalRef.current);
 
-                const uniqueDisciplines = new Set(updatedTasks.map(t => t.DISCIPLINE)).size;
-                setProcessingStats({
-                    taskCount: updatedTasks.length,
-                    startDate: params.shutdownStart,
-                    endDate: params.shutdownEnd,
-                    disciplineCount: uniqueDisciplines
-                });
+                setShutdownParams(params);
+                try { localStorage.setItem('planex_last_params', JSON.stringify(params)); } catch (e) { console.error("Failed to save params to localStorage", e); }
+                setIsLoading(false);
+                setIsProcessingComplete(false);
+                setProcessingStats(null);
+                setStep('dashboard');
+                setNotification({ message: 'Paramètres et dates du projet mis à jour.', type: 'success' });
+                setTimeout(() => setNotification(null), 3000);
+                return;
             } else if (isScratchMode && tasks.length === 0) {
                 setTasks([]); setFilters({ discipline: [], equipment: [], family: [], maintenanceType: [], showUnscheduledOnly: false, assignedTeam: [], showScheduledOnly: false }); setSelectedTaskIds([]); setHistory([]); setCurrentFile(null);
                 // Clear intervals
@@ -2890,6 +3090,11 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
         teamTags: Record<string, string[]>;
         executionMode?: '24H' | 'SHIFT';
         workDayStart?: string;
+        calendarId?: string;
+        calendarIdByTaskId?: Record<number, string>;
+        executionModeByTaskId?: Record<number, '24H' | 'SHIFT'>;
+        maxHoursByTaskId?: Record<number, number>;
+        teamAssignmentByTaskId?: Record<number, string>;
         shiftBlocks?: import('./MultiShiftModal').ShiftBlock[];
         shiftBlocksByTaskId?: Record<number, import('./MultiShiftModal').ShiftBlock[]>;
     }) => {
@@ -2930,14 +3135,13 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 Object.keys(teamAssignments).forEach(discipline => {
                     let teamName = '';
                     if (teamAssignments[discipline] === 'Nouvelle Équipe') {
-                        if (!newTeamCounters[discipline]) {
-                            const existingTeamNumbers = new Set(newTasks.filter((t: SchedulingTaskData) => t.isScheduled && t.DISCIPLINE === discipline && t['EQUIPE NUMBER'] != null).map((t: SchedulingTaskData) => t['EQUIPE NUMBER']!));
-                            let newTeamNum = 1;
-                            while (existingTeamNumbers.has(newTeamNum)) newTeamNum++;
-                            newTeamCounters[discipline] = newTeamNum;
-                        }
-                        teamName = `Équipe ${newTeamCounters[discipline]}`;
-                        teamAssignmentsByName[discipline] = { name: teamName, number: newTeamCounters[discipline] };
+                        const existingTeamsInDisc = getAllTeamsForDiscipline(newTasks, discipline);
+                        teamName = getNextAvailableTeamName(existingTeamsInDisc, [], discipline);
+                        const parsedAutoNum = parseInt(teamName.replace(/[^0-9]/g, ''), 10);
+                        teamAssignmentsByName[discipline] = {
+                            name: teamName,
+                            number: isNaN(parsedAutoNum) ? 1 : parsedAutoNum,
+                        };
                     } else {
                         teamName = teamAssignments[discipline];
                         const parsedNum = parseInt(teamName.replace(/[^0-9]/g, ''), 10);
@@ -2979,9 +3183,23 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                         const taskIndex = newTasks.findIndex((t: SchedulingTaskData) => t.id === task.id);
 
                         if (taskIndex !== -1) {
-                            const { name, number } = teamAssignmentsByName[discipline];
+                            const explicitTaskTeam = constraints.teamAssignmentByTaskId?.[task.id];
+                            const name = explicitTaskTeam || teamAssignmentsByName[discipline].name;
+                            const parsedExplicitNum = explicitTaskTeam ? parseInt(explicitTaskTeam.replace(/[^0-9]/g, ''), 10) : NaN;
+                            const number = !isNaN(parsedExplicitNum) ? parsedExplicitNum : teamAssignmentsByName[discipline].number;
+                            if (explicitTaskTeam && constraints.teamTags && constraints.teamTags[discipline]) {
+                                const fullExplicit = `${discipline} ${explicitTaskTeam}`;
+                                setTagsByTeam(prev => ({ ...prev, [fullExplicit]: constraints.teamTags[discipline] }));
+                            }
                             const perTaskBlocks = constraints.shiftBlocksByTaskId?.[task.id] || constraints.shiftBlocks;
-                            const resolvedMode: '24H' | 'SHIFT' = constraints.executionMode || (perTaskBlocks && perTaskBlocks.length > 0 ? '24H' : 'SHIFT');
+                            const activeCalId = constraints.calendarIdByTaskId?.[task.id] || constraints.calendarId || defaultCalendarId;
+                            const activeCalendar = calendars.find(c => c.id === activeCalId) || calendars[0];
+                            const resolvedMode: '24H' | 'SHIFT' =
+                                constraints.executionModeByTaskId?.[task.id] ||
+                                (perTaskBlocks && perTaskBlocks.length > 0 ? '24H' : activeCalendar?.mode || constraints.executionMode || 'SHIFT');
+                            const taskMaxHours =
+                                constraints.maxHoursByTaskId?.[task.id] ??
+                                (resolvedMode === 'SHIFT' && activeCalendar?.shiftDurationH > 0 ? activeCalendar.shiftDurationH : constraints.maxHours);
 
                             let taskShifts: any[] | undefined = undefined;
                             let finalTeamName = name;
@@ -2999,13 +3217,27 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                                     currentTaskEndTime = new Date(taskShifts[taskShifts.length - 1].endTime);
                                     finalTeamName = taskShifts[0].teamType || name;
                                 }
-                            } else if (resolvedMode === 'SHIFT' && constraints.maxHours > 0 && task.DUREE > constraints.maxHours) {
-                                // CASE 2: Regular Daily Regime (1 team x maxHours/day until finished, 7j/7)
+                            } else if (resolvedMode === 'SHIFT' && activeCalendar && activeCalendar.mode === 'SHIFT') {
+                                // CASE 2: Enterprise Calendar-Driven Scheduling (strict shift end cutoff, breaks, weekends, holidays!)
+                                const { startDate: cStart, endDate: cEnd, blocks } = buildCalendarWorkBlocks(
+                                    currentTaskStartTime,
+                                    task.DUREE,
+                                    activeCalendar,
+                                    name,
+                                    task.EFFECTIF || 1
+                                );
+                                currentTaskStartTime = cStart;
+                                currentTaskEndTime = cEnd;
+                                if (blocks.length > 1) {
+                                    taskShifts = blocks;
+                                }
+                            } else if (resolvedMode === 'SHIFT' && taskMaxHours > 0 && task.DUREE > taskMaxHours) {
+                                // Fallback Regular Daily Regime (7j/7)
                                 const dailyBlocks = buildRegularDailyBlocks(
                                     currentTaskStartTime,
                                     task.DUREE,
-                                    constraints.maxHours,
-                                    constraints.workDayStart || shiftStartTime,
+                                    taskMaxHours,
+                                    activeCalendar?.dailyIntervals?.[0]?.start || constraints.workDayStart || shiftStartTime,
                                     name,
                                     task.EFFECTIF || 1
                                 );
@@ -3019,7 +3251,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                             newTasks[taskIndex] = {
                                 ...newTasks[taskIndex],
                                 isScheduled: true,
-                                'MAX HOUR': constraints.maxHours,
+                                'MAX HOUR': taskMaxHours,
                                 predecessor: [...new Set([...(newTasks[taskIndex].predecessor || []), ...constraints.predecessorIds])],
                                 'TYPE D\'EQUIPE': finalTeamName,
                                 'EQUIPE NUMBER': number,
@@ -3027,6 +3259,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                                 'END DATE': currentTaskEndTime,
                                 isKeyEvent: constraints.isCritical,
                                 mode: resolvedMode,
+                                calendarId: activeCalendar?.id,
                                 shiftAssignments: taskShifts && taskShifts.length > 0 ? taskShifts : undefined,
                             };
                         }
@@ -3087,7 +3320,9 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 };
 
                 hypotheticalTasks.filter(t => t.isScheduled && t['START DATE'] && t['END DATE']).forEach(task => {
-                    const taskLimit = Number(task['MAX HOUR']) || dailyDurationLimit || 24;
+                    const taskCal = task.calendarId ? calendars.find(c => c.id === task.calendarId) : undefined;
+                    const calLimit = taskCal && taskCal.mode === 'SHIFT' && taskCal.shiftDurationH > 0 ? taskCal.shiftDurationH : 0;
+                    const taskLimit = calLimit || Number(task['MAX HOUR']) || dailyDurationLimit || 24;
                     if (task.shiftAssignments && task.shiftAssignments.length > 0) {
                         task.shiftAssignments.forEach(s => {
                             const fullTeamName = `${task.DISCIPLINE} ${s.teamType}`;
@@ -3151,7 +3386,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
         }
 
         executeScheduling({});
-    }, [tasks, selectedTaskIds, dailyDurationLimit, shutdownParams, updateTasks, tagsByTeam]);
+    }, [tasks, selectedTaskIds, dailyDurationLimit, shiftStartTime, calendars, defaultCalendarId, shutdownParams, updateTasks, tagsByTeam]);
 
     const getTaskSuccessorsRecursive = useCallback((taskId: any): SchedulingTaskData[] => {
         // Use the SAME logic as SuccessorsModal: follow the chain sequentially
@@ -3244,21 +3479,44 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                             'TYPE D\'EQUIPE': null,
                             'EQUIPE NUMBER': null,
                             'MAX HOUR': null,
+                            predecessor: [],
                             isKeyEvent: false,
                             mode: undefined,
                             shiftAssignments: undefined
                         };
                     }
+                    // Also clean any dangling predecessor/successor references pointing to unscheduled tasks
+                    const cleanedPreds = (task.predecessor || []).filter(p => !idsToUnlink.has(String(p)));
+                    const cleanedSuccs = Array.isArray(task.successor)
+                        ? task.successor.filter(s => !idsToUnlink.has(String(s)))
+                        : task.successor;
+                    if (
+                        cleanedPreds.length !== (task.predecessor || []).length ||
+                        (Array.isArray(task.successor) && cleanedSuccs?.length !== task.successor.length)
+                    ) {
+                        return { ...task, predecessor: cleanedPreds, successor: cleanedSuccs };
+                    }
                     return task;
                 });
             });
             setUnlinkConfirm(null);
+            emitSchedulingToast({
+                tone: 'warning',
+                title: '🔗 Rupture de lien appliquée',
+                message: `${idsToUnlink.size} tâche(s) déprogrammée(s).`,
+            });
         };
 
         const shiftForwardUnlinkFn = () => {
             updateTasks(currentTasks => {
-                // Only unschedule the target tasks (not the successors)
+                // Capture target predecessors BEFORE clearing them so successors can inherit them
                 const targetIdSet = new Set(allTargetIds);
+                const deletedPreds = new Map<string, number[]>();
+                combinedTasks.forEach(t => {
+                    deletedPreds.set(String(t.id), (t.predecessor || []).filter(p => !targetIdSet.has(String(p))));
+                });
+
+                // Unschedule the target tasks and clear their predecessors
                 let updated = currentTasks.map(task => {
                     if (targetIdSet.has(String(task.id))) {
                         return {
@@ -3269,9 +3527,16 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                             'TYPE D\'EQUIPE': null,
                             'EQUIPE NUMBER': null,
                             'MAX HOUR': null,
+                            predecessor: [],
                             isKeyEvent: false,
                             mode: undefined,
                             shiftAssignments: undefined
+                        };
+                    }
+                    if (Array.isArray(task.successor) && task.successor.some(s => targetIdSet.has(String(s)))) {
+                        return {
+                            ...task,
+                            successor: task.successor.filter(s => !targetIdSet.has(String(s))),
                         };
                     }
                     return task;
@@ -3279,12 +3544,6 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
 
                 // Calculate deleted tasks total duration for shifting
                 const deletedDuration = combinedTasks.reduce((sum, t) => sum + t.DUREE, 0);
-
-                // Re-link predecessor chains: tasks that had a target as predecessor should inherit target's predecessors
-                const deletedPreds = new Map<string, number[]>();
-                combinedTasks.forEach(t => {
-                    deletedPreds.set(String(t.id), (t.predecessor || []).filter(p => !targetIdSet.has(String(p))));
-                });
 
                 updated = updated.map(task => {
                     if (task.predecessor?.some(id => targetIdSet.has(String(id)))) {
@@ -3339,6 +3598,11 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 return updated;
             });
             setUnlinkConfirm(null);
+            emitSchedulingToast({
+                tone: 'info',
+                title: '🔗 Tâche déliée & successeurs recalés',
+                message: `${allTargetIds.length} tâche(s) déprogrammée(s), ${scheduledImpact.length} successeur(s) ajusté(s).`,
+            });
         };
 
         if (combinedTasks.length > 1 || scheduledImpact.length > 0) {
@@ -3361,6 +3625,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
     }, []);
 
     const confirmResetAllScheduling = useCallback(() => {
+        const count = tasks.filter(t => t.isScheduled).length;
         updateTasks(currentTasks => {
             return currentTasks.map(task => {
                 return {
@@ -3371,6 +3636,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                     'TYPE D\'EQUIPE': null,
                     'EQUIPE NUMBER': null,
                     'MAX HOUR': null,
+                    predecessor: [],
                     isKeyEvent: false,
                     mode: undefined,
                     shiftAssignments: undefined
@@ -3379,7 +3645,12 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
         });
         setSelectedTaskIds([]);
         setIsResetConfirmOpen(false);
-    }, [updateTasks]);
+        emitSchedulingToast({
+            tone: 'warning',
+            title: '🗑️ Ordonnancement entièrement réinitialisé',
+            message: `${count} tâche(s) déplanifiée(s). Les données Excel et tâches sont conservées.`,
+        });
+    }, [tasks, updateTasks]);
 
     const handleViewTeamTasks = (team: { name: string; tasks: SchedulingTaskData[] }) => {
         setViewingTeam(team);
@@ -3392,6 +3663,80 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 task.id === taskId ? { ...task, isKeyEvent: !task.isKeyEvent } : task
             )
         );
+    };
+
+    const handleAssignCalendarToTasks = useCallback((taskIds: number[], calendarId: string) => {
+        const chosenCal = calendars.find(c => c.id === calendarId);
+        if (!chosenCal) return;
+        const idSet = new Set(taskIds);
+        let updatedCount = 0;
+        updateTasks(currentTasks =>
+            currentTasks.map(task => {
+                if (!idSet.has(task.id) || task.isScheduled) return task;
+                updatedCount++;
+                return {
+                    ...task,
+                    calendarId: chosenCal.id,
+                    mode: chosenCal.mode,
+                    'MAX HOUR': chosenCal.mode === 'SHIFT' && chosenCal.shiftDurationH > 0 ? chosenCal.shiftDurationH : (task['MAX HOUR'] || 12),
+                };
+            })
+        );
+        setCalendarPickerTarget(null);
+        emitSchedulingToast({
+            tone: 'success',
+            title: `📅 Calendrier « ${chosenCal.name} » appliqué`,
+            message: `${updatedCount || taskIds.length} tâche(s) mise(s) à jour.`,
+        });
+    }, [calendars, updateTasks]);
+
+    const handleResetCalendarOnTasks = useCallback((target: number[] | 'ALL_UNSCHEDULED') => {
+        const idSet = target === 'ALL_UNSCHEDULED' ? null : new Set(target);
+        let resetCount = 0;
+        updateTasks(currentTasks =>
+            currentTasks.map(task => {
+                if (task.isScheduled) return task;
+                if (idSet && !idSet.has(task.id)) return task;
+                if (!task.calendarId && !task.mode) return task;
+                resetCount++;
+                return {
+                    ...task,
+                    calendarId: undefined,
+                    mode: undefined,
+                    'MAX HOUR': null,
+                };
+            })
+        );
+        setCalendarPickerTarget(null);
+        emitSchedulingToast({
+            tone: 'info',
+            title: '↩ Calendrier réinitialisé',
+            message:
+                resetCount > 0
+                    ? `${resetCount} tâche(s) remise(s) sur le calendrier par défaut du projet.`
+                    : 'Ces tâches utilisaient déjà le calendrier par défaut.',
+        });
+    }, [updateTasks]);
+
+    const openBulkCalendarPicker = () => {
+        const selected = tasks.filter(t => selectedTaskIds.includes(t.id));
+        const unscheduled = selected.filter(t => !t.isScheduled);
+        const skippedCount = selected.length - unscheduled.length;
+        if (unscheduled.length === 0) {
+            setNotification({
+                message: 'Toutes les tâches sélectionnées sont déjà ordonnancées. Utilisez « Ordonnancer » pour changer leur calendrier et recalculer leurs dates.',
+                type: 'info',
+            });
+            setTimeout(() => setNotification(null), 4500);
+            return;
+        }
+        setCalendarPickerTarget({
+            taskIds: unscheduled.map(t => t.id),
+            title: unscheduled.length === 1
+                ? unscheduled[0]['GLOBAL TASKS']
+                : `${unscheduled.length} tâches sélectionnées`,
+            skippedScheduledCount: skippedCount,
+        });
     };
 
     const handleToggleMode = (taskId: number) => {
@@ -3514,8 +3859,10 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 let formattedShifts: ScheduledTask['shiftAssignments'] = undefined;
 
                 if (t.shiftAssignments && t.shiftAssignments.length > 0) {
-                    const uniqueTeams = Array.from(new Set(t.shiftAssignments.map(s => s.teamType))).join(' / ');
-                    teamLabel = `${t.DISCIPLINE} — Rotation (${uniqueTeams})`;
+                    const uniqueTeamsList = Array.from(new Set(t.shiftAssignments.map(s => s.teamType)));
+                    teamLabel = uniqueTeamsList.length === 1
+                        ? `${t.DISCIPLINE} ${uniqueTeamsList[0]}`
+                        : `${t.DISCIPLINE} — Rotation (${uniqueTeamsList.join(' / ')})`;
                     startTime = new Date(Math.min(...t.shiftAssignments.map(s => (s.startTime instanceof Date ? s.startTime : new Date(s.startTime)).getTime())));
                     endTime = new Date(Math.max(...t.shiftAssignments.map(s => (s.endTime instanceof Date ? s.endTime : new Date(s.endTime)).getTime())));
                     formattedShifts = t.shiftAssignments.map(s => ({
@@ -3568,7 +3915,10 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
         const scheduleEndDate = scheduledTasksForResults.length > 0 ? new Date(Math.max(0, ...scheduledTasksForResults.map(t => t.endTime.getTime()))) : new Date(shutdownParams.shutdownStart);
         const scheduleStartDate = scheduledTasksForResults.length > 0 ? new Date(Math.min(...scheduledTasksForResults.map(t => t.startTime.getTime()))) : new Date(shutdownParams.shutdownStart);
         const effectiveWorkHours = (scheduleEndDate.getTime() - scheduleStartDate.getTime()) / (1000 * 60 * 60);
-        const totalManHours = tasks.reduce((sum, t) => sum + t['Heures-Homme'], 0);
+        const totalManHours = tasks.reduce(
+            (sum, t) => sum + (Number(t['Heures-Homme']) > 0 ? Number(t['Heures-Homme']) : (t.DUREE || 0) * (t.EFFECTIF || 1)),
+            0
+        );
         const shutdownDurationHours = (new Date(shutdownParams.shutdownEnd).getTime() - new Date(shutdownParams.shutdownStart).getTime()) / (1000 * 60 * 60);
 
         const events: { time: number; type: 'start' | 'end'; discipline: string; manpower: number; }[] = [];
@@ -3650,6 +4000,8 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
             filters: filters as SchedulingFilters,
             dailyDurationLimit,
             shiftStartTime,
+            calendars,
+            defaultCalendarId,
             pdrItems: pdrItems,
 
             evaluationData: internalEvaluationData || undefined,
@@ -3680,10 +4032,13 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
             currentFile: currentFile!,
             filters: filters as SchedulingFilters,
             dailyDurationLimit,
+            shiftStartTime,
+            calendars,
+            defaultCalendarId,
             pdrItems: pdrItems,
             costData
         };
-    }, [tasks, shutdownParams, currentFile, filters, dailyDurationLimit]);
+    }, [tasks, shutdownParams, currentFile, filters, dailyDurationLimit, shiftStartTime, calendars, defaultCalendarId, pdrItems, costData]);
 
     // --- Column Management Functions ---
     const handleColumnResize = (key: string, newWidth: number) => {
@@ -3719,72 +4074,118 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
         const val = task[columnKey as keyof SchedulingTaskData];
         if (columnKey === 'GLOBAL TASKS' || columnKey === 'Nom Equipement') {
             const textVal = val != null ? String(val) : '';
+            const isSched = Boolean(task.isScheduled && task['START DATE'] && task['END DATE']);
             return (
-                <div className="flex items-center gap-3 truncate max-w-full" title={textVal}>
+                <div className="flex items-center gap-2.5 truncate max-w-full" title={textVal}>
+                    {columnKey === 'GLOBAL TASKS' && (
+                        <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                                isSched
+                                    ? 'bg-emerald-400 shadow-[0_0_6px_rgba(16,185,129,0.65)]'
+                                    : 'bg-amber-400/80 ring-2 ring-amber-400/20'
+                            }`}
+                            title={isSched ? 'Ordonnancée' : 'En attente d’ordonnancement'}
+                        />
+                    )}
                     {columnKey === 'GLOBAL TASKS' && task.multiDisciplineId && (
-                        <div className="shrink-0 flex items-center justify-center w-5 h-5 rounded-md bg-purple-500/20 border border-purple-500/40" title="Mission Multi-Discipline">
-                            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M12 4v16m8-8H4" /></svg>
+                        <div className="shrink-0 flex items-center justify-center w-4 h-4 rounded bg-purple-500/20 border border-purple-500/40 text-purple-300" title="Mission Multi-Discipline">
+                            <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M12 4v16m8-8H4" /></svg>
                         </div>
                     )}
-                    <span className={`truncate ${columnKey === 'GLOBAL TASKS' ? 'font-bold text-slate-200 group-hover:text-white' : 'text-slate-500 font-medium'}`}>
+                    <span className={`truncate ${columnKey === 'GLOBAL TASKS' ? 'font-bold text-slate-100 group-hover/row:text-white text-[12px]' : 'text-slate-400 font-medium'}`}>
                         <Highlight text={textVal} highlight={searchTerm} />
                     </span>
                 </div>
             );
         }
         if (columnKey === 'DUREE' || columnKey === 'Heures-Homme') {
+            const numVal =
+                columnKey === 'Heures-Homme'
+                    ? (typeof val === 'number' && val > 0 ? val : (Number(task.DUREE) || 0) * Math.max(1, Number(task.EFFECTIF) || 1))
+                    : (typeof val === 'number' ? val : 0);
             return (
-                <div className="flex items-center gap-1.5 tabular-nums">
-                    <span className="font-black text-slate-300">{typeof val === 'number' ? val.toFixed(2) : '0.00'}</span>
-                    <span className="text-[8px] font-bold text-slate-600 uppercase tracking-tighter">{columnKey === 'DUREE' ? 'H' : 'H/H'}</span>
+                <div className="flex items-baseline gap-1 font-mono tabular-nums">
+                    <span className={`font-black ${columnKey === 'Heures-Homme' ? 'text-amber-300' : 'text-slate-200'}`}>
+                        {Number.isInteger(numVal) ? numVal : numVal.toFixed(1)}
+                    </span>
+                    <span className="text-[9px] font-bold text-slate-500 uppercase">{columnKey === 'DUREE' ? 'h' : 'H-H'}</span>
                 </div>
             );
         }
         if (columnKey === 'START DATE' || columnKey === 'END DATE') {
-            if (!(val instanceof Date)) return <span className="text-slate-700">---</span>;
+            if (!(val instanceof Date)) return <span className="text-slate-600 font-mono text-[10px]">—</span>;
             return (
-                <div className="flex flex-col leading-none">
-                    <span className={`text-[10px] font-black tabular-nums tracking-tight ${columnKey === 'START DATE' ? 'text-emerald-500/80' : 'text-amber-500/80'}`}>
+                <div className="flex flex-col leading-tight font-mono tabular-nums">
+                    <span className={`text-[11px] font-black ${columnKey === 'START DATE' ? 'text-emerald-400' : 'text-amber-300'}`}>
                         {val.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit' })}
                     </span>
-                    <span className="text-[9px] font-bold text-slate-500 tabular-nums">
+                    <span className="text-[10px] font-semibold text-slate-400">
                         {val.toLocaleString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
                     </span>
                 </div>
             );
         }
+        if (columnKey === 'TYPE D\'EQUIPE') {
+            const disc = String(task.DISCIPLINE || '').trim();
+            const stripDisc = (raw: string) => {
+                const t = String(raw || '').trim();
+                if (disc && t.toLowerCase().startsWith(disc.toLowerCase() + ' ')) {
+                    return t.slice(disc.length).trim() || t;
+                }
+                return t;
+            };
+            let displayTeams: string[] = [];
+            if (Array.isArray(task.shiftAssignments) && task.shiftAssignments.length > 0) {
+                displayTeams = Array.from(new Set(task.shiftAssignments.map(s => stripDisc(s.teamType || '')).filter(Boolean)));
+            } else if (val) {
+                displayTeams = [stripDisc(String(val))];
+            }
+            if (displayTeams.length === 0) return <span className="text-slate-600 font-mono text-[10px]">—</span>;
+            const joined = displayTeams.join(' / ');
+            return (
+                <span
+                    title={`${disc ? disc + ' · ' : ''}${joined}`}
+                    className="inline-flex items-center px-2 py-0.5 rounded-lg bg-violet-500/15 border border-violet-400/35 text-[10px] font-mono font-black text-violet-200 whitespace-nowrap max-w-full truncate"
+                >
+                    {joined}
+                </span>
+            );
+        }
         if (columnKey === 'predecessor') {
             const predIds = task.predecessor;
-            if (!Array.isArray(predIds) || predIds.length === 0) return <span className="text-slate-700">---</span>;
+            if (!Array.isArray(predIds) || predIds.length === 0) return <span className="text-slate-600 font-mono text-[10px]">—</span>;
             return (
                 <div className="flex items-center gap-1">
-                    <div className="flex -space-x-1">
-                        {predIds.slice(0, 3).map(id => (
-                            <div key={id} className="w-4 h-4 rounded-full bg-slate-800 border border-white/10 flex items-center justify-center text-[7px] font-black text-slate-500 shrink-0" title={`ID: ${id}`}>
-                                {String(id).slice(-1)}
-                            </div>
-                        ))}
-                    </div>
-                    {predIds.length > 3 && <span className="text-[8px] font-black text-slate-600">+{predIds.length - 3}</span>}
+                    {predIds.slice(0, 3).map(id => (
+                        <span key={id} className="px-1.5 py-0.5 rounded-md bg-slate-800 border border-white/10 text-[9px] font-mono font-black text-cyan-300" title={`Prédécesseur #${id}`}>
+                            #{id}
+                        </span>
+                    ))}
+                    {predIds.length > 3 && <span className="text-[9px] font-black text-slate-400">+{predIds.length - 3}</span>}
                 </div>
             );
         }
         if (columnKey === 'EFFECTIF') {
             return (
-                <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-500/10 border border-blue-500/20">
-                    <span className="text-[10px] font-black text-blue-400 tabular-nums">{val}</span>
-                    <span className="text-[8px] font-bold text-blue-500 opacity-50 uppercase">Px</span>
-                </div>
-            );
-        }
-        if (columnKey === 'DISCIPLINE') {
-            return (
-                <span className="text-[9px] font-black uppercase tracking-widest text-slate-500 truncate block">
-                    {val}
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-500/15 border border-cyan-400/30 text-[10px] font-mono font-black text-cyan-300 tabular-nums">
+                    {val} p.
                 </span>
             );
         }
-        return val != null ? <span className="text-slate-400 font-medium truncate block">{String(val)}</span> : '';
+        if (columnKey === 'DISCIPLINE') {
+            const dStr = String(val || 'Autre');
+            const dIdx = Math.max(0, disciplines.indexOf(dStr));
+            const dColor = HIGH_CONTRAST_COLORS[dIdx % HIGH_CONTRAST_COLORS.length];
+            return (
+                <div className="flex items-center gap-1.5 min-w-0" title={dStr}>
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: dColor }} />
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-200 truncate">
+                        {dStr}
+                    </span>
+                </div>
+            );
+        }
+        return val != null ? <span className="text-slate-300 font-medium truncate block">{String(val)}</span> : '';
     };
 
     // Throttled scroll handler — avoids setState on every pixel
@@ -3828,11 +4229,34 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
     const resourcePanelRef = useRef<HTMLDivElement>(null);
 
     const scrollToResources = () => {
-        resourcePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    };
-    const scrollToTable = () => {
+        setPlanningSubTab('teams');
         window.scrollTo({ top: 0, behavior: 'smooth' });
     };
+    const scrollToTable = () => {
+        setPlanningSubTab('tasks');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+
+    const activeTeamsSummary = useMemo(() => {
+        const teamMap = new Map<string, number>();
+        tasks.forEach(t => {
+            if (!t.isScheduled) return;
+            if (Array.isArray(t.shiftAssignments) && t.shiftAssignments.length > 0) {
+                t.shiftAssignments.forEach(s => {
+                    const key = `${t.DISCIPLINE}::${s.teamType}`;
+                    const mp = s.manpower || t.EFFECTIF || 1;
+                    teamMap.set(key, Math.max(teamMap.get(key) || 0, mp));
+                });
+            } else if (t["TYPE D'EQUIPE"]) {
+                const key = `${t.DISCIPLINE}::${t["TYPE D'EQUIPE"]}`;
+                const mp = t.EFFECTIF || 1;
+                teamMap.set(key, Math.max(teamMap.get(key) || 0, mp));
+            }
+        });
+        let totalManpower = 0;
+        teamMap.forEach(v => { totalManpower += v; });
+        return { teamCount: teamMap.size, totalManpower };
+    }, [tasks]);
 
     const scheduledTaskCount = useMemo(() => tasks.filter(t => t.isScheduled).length, [tasks]);
     const schedulingProgressValue = tasks.length > 0 ? (scheduledTaskCount / tasks.length) * 100 : 0;
@@ -3877,6 +4301,8 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
             )}
             <SchedulingHeader
                 activeStep={step}
+                shutdownStart={shutdownParams?.shutdownStart}
+                shutdownEnd={shutdownParams?.shutdownEnd}
                 onNavigate={(nextStep) => {
                     if (nextStep === 'results') {
                         if (tasks.length === 0) {
@@ -3900,6 +4326,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 }}
                 progressPercent={schedulingProgressValue}
                 onNavigateToPortal={onNavigateToPortal}
+                onNavigatePage={onNavigatePage}
                 onSaveProject={onSaveProject}
                 hasUnsavedChanges={hasUnsavedChanges}
                 projectName={projectName}
@@ -4004,8 +4431,14 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
 
             {isSchedulingModalOpen && <SchedulingModal
                 isOpen={isSchedulingModalOpen}
-                onClose={() => setIsSchedulingModalOpen(false)}
-                onApply={handleApplySchedule}
+                onClose={() => {
+                    setIsSchedulingModalOpen(false);
+                    setSchedulingPrefill(null);
+                }}
+                onApply={(constraints) => {
+                    setSchedulingPrefill(null);
+                    handleApplySchedule(constraints);
+                }}
                 allTasks={tasks}
                 scheduledTasks={scheduledTasks}
                 selectedTasks={tasks.filter(t => selectedTaskIds.includes(t.id))}
@@ -4018,7 +4451,319 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 shutdownStart={shutdownParams?.shutdownStart}
                 shutdownEnd={shutdownParams?.shutdownEnd}
                 lastScheduledTaskId={lastScheduledTaskId}
+                calendars={calendars}
+                defaultCalendarId={defaultCalendarId}
+                onOpenCalendarManager={() => setIsCalendarManagerOpen(true)}
+                initialPredecessorIds={schedulingPrefill?.predecessorIds}
+                initialRelation={schedulingPrefill?.relation}
             />}
+
+            {/* QUICK / BULK CALENDAR ASSIGNMENT MODAL (Unscheduled tasks only) */}
+            {calendarPickerTarget && (
+                <div
+                    className="fixed inset-0 z-[85] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+                    onClick={() => setCalendarPickerTarget(null)}
+                >
+                    <div
+                        className="w-full max-w-lg bg-[#091020] border border-indigo-500/35 rounded-3xl shadow-2xl overflow-hidden"
+                        onClick={e => e.stopPropagation()}
+                    >
+                        <div className="px-5 py-4 bg-white/[0.03] border-b border-slate-800 flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                                <p className="text-[10px] font-black uppercase tracking-[0.2em] text-indigo-400">
+                                    Affectation de Calendrier
+                                </p>
+                                <h3 className="text-sm font-black text-white truncate mt-0.5" title={calendarPickerTarget.title}>
+                                    📅 {calendarPickerTarget.title}
+                                </h3>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setCalendarPickerTarget(null)}
+                                className="w-8 h-8 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white flex items-center justify-center"
+                            >
+                                ✕
+                            </button>
+                        </div>
+
+                        <div className="p-4 space-y-2.5 max-h-[65vh] overflow-y-auto">
+                            {calendarPickerTarget.skippedScheduledCount > 0 && (
+                                <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300 font-semibold">
+                                    🔒 {calendarPickerTarget.skippedScheduledCount} tâche(s) déjà ordonnancée(s) ignorée(s) pour préserver leurs dates Gantt.
+                                </div>
+                            )}
+
+                            {calendars.map(cal => {
+                                const isDefault = cal.id === defaultCalendarId;
+                                const is24H = cal.mode === '24H';
+                                return (
+                                    <button
+                                        key={cal.id}
+                                        type="button"
+                                        onClick={() => handleAssignCalendarToTasks(calendarPickerTarget.taskIds, cal.id)}
+                                        className="w-full text-left p-3.5 rounded-2xl bg-[#0e172a] hover:bg-indigo-500/15 border border-slate-800 hover:border-indigo-500/45 transition-all flex items-center justify-between gap-3 group"
+                                    >
+                                        <div className="min-w-0">
+                                            <div className="flex items-center gap-2 flex-wrap">
+                                                <span className="text-xs font-black text-white group-hover:text-indigo-200 truncate">
+                                                    {isDefault ? '⭐ ' : ''}{cal.name}
+                                                </span>
+                                                <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-md border ${is24H ? 'bg-indigo-500/15 border-indigo-500/35 text-indigo-300' : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'}`}>
+                                                    {is24H ? '24H Continu' : `${cal.shiftDurationH}h/jour`}
+                                                </span>
+                                            </div>
+                                            <p className="text-[11px] text-slate-400 mt-1">
+                                                {formatCalendarSummary(cal)}
+                                            </p>
+                                        </div>
+                                        <span className="text-xs font-black text-emerald-400 opacity-70 group-hover:opacity-100 shrink-0">
+                                            Appliquer →
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        <div className="px-4 pb-3 pt-1 border-t border-slate-800/80 bg-[#070d1b] flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => handleResetCalendarOnTasks(calendarPickerTarget.taskIds)}
+                                className="flex-1 px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/35 text-amber-200 text-[11px] font-bold transition-all text-center"
+                            >
+                                ↩ Réinitialiser au défaut ({calendarPickerTarget.taskIds.length})
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => handleResetCalendarOnTasks('ALL_UNSCHEDULED')}
+                                className="px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-rose-500/15 border border-white/10 hover:border-rose-500/35 text-slate-300 hover:text-rose-200 text-[11px] font-bold transition-all"
+                                title="Réinitialiser le calendrier de toutes les tâches non planifiées du projet"
+                            >
+                                ↩ Toutes non planifiées
+                            </button>
+                        </div>
+
+                        <div className="px-5 py-3 bg-[#060b16] border-t border-slate-800 flex items-center justify-between">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setCalendarPickerTarget(null);
+                                    setIsCalendarManagerOpen(true);
+                                }}
+                                className="text-[11px] font-black uppercase tracking-wider text-blue-300 hover:text-blue-200"
+                            >
+                                ⚙️ Gérer / + Nouveau calendrier
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setCalendarPickerTarget(null)}
+                                className="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300"
+                            >
+                                Fermer
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* PRE-FLIGHT GATE MODAL (CONTROLE PRE-ORDONNANCEMENT) */}
+            {isPreFlightModalOpen && (() => {
+                const defCal = calendars.find(c => c.id === defaultCalendarId) || calendars[0];
+                const startMs = shutdownParams?.shutdownStart ? new Date(shutdownParams.shutdownStart).getTime() : 0;
+                const endMs = shutdownParams?.shutdownEnd ? new Date(shutdownParams.shutdownEnd).getTime() : 0;
+                const windowValid = startMs > 0 && endMs > startMs;
+                const windowDays = windowValid ? ((endMs - startMs) / (24 * 3_600_000)).toFixed(1) : '0';
+                const zeroDurTasks = tasks.filter(t => !t.DUREE || t.DUREE <= 0).length;
+                const zeroMpTasks = tasks.filter(t => !t.EFFECTIF || t.EFFECTIF <= 0).length;
+                const missingDiscOrEq = tasks.filter(t => !t.DISCIPLINE?.trim() || !t['Nom Equipement']?.trim()).length;
+                const dataHealthOk = zeroDurTasks === 0 && zeroMpTasks === 0 && missingDiscOrEq === 0;
+                const customCalTasks = tasks.filter(t => Boolean(t.calendarId)).length;
+
+                return (
+                    <div
+                        className="fixed inset-0 z-[360] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+                        onClick={() => setIsPreFlightModalOpen(false)}
+                    >
+                        <div
+                            className="w-full max-w-2xl rounded-3xl bg-[#070e20] border border-white/15 shadow-2xl overflow-hidden"
+                            onClick={e => e.stopPropagation()}
+                        >
+                            <div className="h-1.5 w-full bg-gradient-to-r from-emerald-500 via-cyan-400 to-indigo-500" />
+                            <div className="px-6 py-4 bg-[#0a1226] border-b border-white/[0.08] flex items-center justify-between gap-3">
+                                <div>
+                                    <h3 className="text-base font-black text-white flex items-center gap-2">
+                                        <span>🛡️</span>
+                                        <span>Contrôle Pré-Ordonnancement (Pre-Flight)</span>
+                                    </h3>
+                                    <p className="text-xs text-slate-400 mt-0.5">
+                                        Vérifiez vos calendriers et la qualité des données avant de lancer la planification.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setIsPreFlightModalOpen(false)}
+                                    className="w-8 h-8 rounded-xl bg-white/5 hover:bg-red-500/20 border border-white/10 text-slate-400 hover:text-red-300 flex items-center justify-center"
+                                >
+                                    ✕
+                                </button>
+                            </div>
+
+                            <div className="p-5 space-y-3">
+                                {/* Check 1: Calendars */}
+                                <div className="rounded-2xl bg-[#0b1327] border border-indigo-500/30 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-2">
+                                            <span className="text-xs font-black text-white">1. Calendriers de Travail &amp; Pauses</span>
+                                            <span className="text-[10px] font-black px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-500/35">
+                                                {calendars.length} calendrier(s)
+                                            </span>
+                                        </div>
+                                        <p className="text-[11px] text-slate-300 mt-1">
+                                            Par défaut : <strong className="text-emerald-300">{defCal?.name || '-'}</strong>{' '}
+                                            {defCal && <span className="text-slate-400">({formatCalendarSummary(defCal)})</span>}
+                                        </p>
+                                        <p className="text-[10px] text-slate-400 mt-0.5">
+                                            {customCalTasks > 0
+                                                ? `${customCalTasks} tâche(s) avec calendrier spécifique · ${tasks.length - customCalTasks} sur le calendrier par défaut.`
+                                                : `Toutes les tâches (${tasks.length}) utilisent le calendrier par défaut (modifiable en masse depuis le tableau).`}
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsCalendarManagerOpen(true)}
+                                        className="px-3.5 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-100 text-xs font-black shrink-0"
+                                    >
+                                        ⚙️ Configurer Calendriers
+                                    </button>
+                                </div>
+
+                                {/* Check 2: Shutdown Window */}
+                                <div className={`rounded-2xl p-3.5 border flex items-center justify-between gap-3 ${windowValid ? 'bg-[#0b1327] border-emerald-500/25' : 'bg-red-500/10 border-red-500/40'}`}>
+                                    <div>
+                                        <div className="text-xs font-black text-white">2. Fenêtre d&apos;Arrêt</div>
+                                        <p className="text-[11px] text-slate-300 mt-0.5 font-mono">
+                                            {windowValid
+                                                ? `${new Date(startMs).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })} → ${new Date(endMs).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })} (${windowDays} j)`
+                                                : 'Dates de début / fin d’arrêt invalides ou manquantes.'}
+                                        </p>
+                                    </div>
+                                    <span className={`text-[10px] font-black px-2.5 py-1 rounded-lg ${windowValid ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/20 text-red-200'}`}>
+                                        {windowValid ? '✅ OK' : '❌ À corriger'}
+                                    </span>
+                                </div>
+
+                                {/* Check 3: Data Health */}
+                                <div className={`rounded-2xl p-3.5 border flex items-center justify-between gap-3 ${dataHealthOk ? 'bg-[#0b1327] border-emerald-500/25' : 'bg-amber-500/10 border-amber-500/35'}`}>
+                                    <div>
+                                        <div className="text-xs font-black text-white">3. Qualité des Tâches ({tasks.length} tâches)</div>
+                                        <p className="text-[11px] text-slate-300 mt-0.5">
+                                            {dataHealthOk
+                                                ? 'Toutes les tâches ont une durée > 0h, un effectif > 0, une discipline et un équipement.'
+                                                : [
+                                                      zeroDurTasks > 0 ? `${zeroDurTasks} tâche(s) avec durée = 0h` : '',
+                                                      zeroMpTasks > 0 ? `${zeroMpTasks} tâche(s) avec effectif = 0` : '',
+                                                      missingDiscOrEq > 0 ? `${missingDiscOrEq} tâche(s) sans discipline ou équipement` : '',
+                                                  ]
+                                                      .filter(Boolean)
+                                                      .join(' · ')}
+                                        </p>
+                                    </div>
+                                    <span className={`text-[10px] font-black px-2.5 py-1 rounded-lg shrink-0 ${dataHealthOk ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/20 text-amber-200'}`}>
+                                        {dataHealthOk ? '✅ OK' : '⚠️ À vérifier'}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div className="px-6 py-4 bg-[#0a1226] border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsPreFlightModalOpen(false)}
+                                        className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-slate-300"
+                                    >
+                                        Fermer
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleConfirmPreFlight(pendingOpenSchedulingAfterPreFlight)}
+                                        className="px-4 py-2 rounded-xl bg-white/[0.04] hover:bg-amber-500/15 border border-white/10 hover:border-amber-500/35 text-xs font-bold text-slate-400 hover:text-amber-200 transition-all"
+                                        title="Passer cette étape et ne plus l'afficher automatiquement sur ce projet"
+                                    >
+                                        Ignorer (ne plus demander)
+                                    </button>
+                                </div>
+                                <button
+                                    type="button"
+                                    disabled={!windowValid}
+                                    onClick={() => handleConfirmPreFlight(pendingOpenSchedulingAfterPreFlight)}
+                                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 disabled:opacity-40 text-slate-950 font-black text-xs shadow-lg"
+                                >
+                                    {pendingOpenSchedulingAfterPreFlight
+                                        ? '✓ Calendriers vérifiés — Ouvrir l’Assistant'
+                                        : '✓ Confirmer — Tout est prêt'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
+
+            <CalendarManagerModal
+                isOpen={isCalendarManagerOpen}
+                onClose={() => setIsCalendarManagerOpen(false)}
+                calendars={calendars}
+                defaultCalendarId={defaultCalendarId}
+                referenceYear={
+                    shutdownParams?.shutdownStart
+                        ? new Date(shutdownParams.shutdownStart).getFullYear() || new Date().getFullYear()
+                        : new Date().getFullYear()
+                }
+                onSaveCalendars={(updatedCals, newDefId) => {
+                    setCalendars(updatedCals);
+                    setDefaultCalendarId(newDefId);
+                    setIsPreFlightConfirmed(true);
+                    try { localStorage.setItem(preFlightStorageKey, '1'); } catch { }
+                    let nextLimit = dailyDurationLimit;
+                    let nextStart = shiftStartTime;
+                    const defCal = updatedCals.find(c => c.id === newDefId);
+                    if (defCal) {
+                        if (defCal.shiftDurationH > 0) {
+                            nextLimit = defCal.shiftDurationH;
+                            setDailyDurationLimit(nextLimit);
+                        }
+                        if (defCal.mode === 'SHIFT' && defCal.dailyIntervals?.[0]?.start) {
+                            nextStart = defCal.dailyIntervals[0].start;
+                            setShiftStartTime(nextStart);
+                        }
+                    }
+                    try {
+                        localStorage.setItem(calendarStorageKey, JSON.stringify({ calendars: updatedCals, defaultCalendarId: newDefId }));
+                    } catch { }
+                    if (onStateChange && shutdownParams) {
+                        if (stateChangePendingRef.current) clearTimeout(stateChangePendingRef.current);
+                        onStateChange({
+                            tasks,
+                            pdrItems,
+                            shutdownParams,
+                            currentFile: currentFile || new File([], 'manual_data.xlsx'),
+                            filters,
+                            dailyDurationLimit: nextLimit,
+                            shiftStartTime: nextStart,
+                            calendars: updatedCals,
+                            defaultCalendarId: newDefId,
+                            evaluationData: internalEvaluationData || undefined,
+                            costData,
+                            costHubEntries,
+                            scaffoldingRecords,
+                            handlingRecords,
+                            permitRecords,
+                            simopsRecords,
+                            mapTasks,
+                        });
+                    }
+                    setNotification({ message: `Calendriers enregistrés (${updatedCals.length}).`, type: 'success' });
+                    setTimeout(() => setNotification(null), 3000);
+                }}
+            />
 
 
             {isLiveSchedulingOpen && shutdownParams && (
@@ -4079,90 +4824,207 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                 teamName={viewingTeam.name}
                 tasks={viewingTeam.tasks}
             />}
+            <ShutdownFlowStudioModal
+                isOpen={isFlowStudioOpen}
+                onClose={() => setIsFlowStudioOpen(false)}
+                flowTasks={normalizeSchedulingTasksForFlow(tasks)}
+                shutdownStart={shutdownParams?.shutdownStart}
+                shutdownEnd={shutdownParams?.shutdownEnd}
+                allSchedulingTasks={tasks}
+                defaultBuildMode={true}
+                onUpdateTaskPredecessors={(taskId, newPredecessors) => {
+                    updateTasks(prev => {
+                        const cleanPreds = Array.from(new Set(newPredecessors.filter(pid => pid !== taskId)));
+                        const predSet = new Set(cleanPreds);
+                        return prev.map(t => {
+                            if (t.id === taskId) {
+                                return { ...t, predecessor: cleanPreds };
+                            }
+                            const curSuccs = Array.isArray(t.successor) ? t.successor : [];
+                            const hasMe = curSuccs.includes(taskId);
+                            if (predSet.has(t.id) && !hasMe) {
+                                return { ...t, successor: [...curSuccs, taskId] };
+                            }
+                            if (!predSet.has(t.id) && hasMe) {
+                                return { ...t, successor: curSuccs.filter(s => s !== taskId) };
+                            }
+                            return t;
+                        });
+                    });
+                }}
+                onOpenScheduleAssistant={(taskIds, prefill) => {
+                    setSelectedTaskIds(taskIds);
+                    setSchedulingPrefill(prefill || null);
+                    setIsSchedulingModalOpen(true);
+                }}
+                onOpenEditTask={(taskId) => {
+                    const found = tasks.find(t => t.id === taskId);
+                    if (found) setTaskToEdit(found);
+                }}
+                onUnscheduleTask={(taskId) => {
+                    handleDelier(taskId);
+                }}
+                onDeleteTask={(taskId) => {
+                    updateTasks(prev =>
+                        prev
+                            .filter(t => t.id !== taskId)
+                            .map(t => ({
+                                ...t,
+                                predecessor: Array.isArray(t.predecessor)
+                                    ? t.predecessor.filter(p => p !== taskId)
+                                    : t.predecessor,
+                                successor: Array.isArray(t.successor)
+                                    ? t.successor.filter(s => s !== taskId)
+                                    : t.successor,
+                            }))
+                    );
+                    setSelectedTaskIds(prev => prev.filter(id => id !== taskId));
+                }}
+                onApplyLeveledShifts={(shiftsByTaskId) => {
+                    updateTasks(prev =>
+                        prev.map(t => {
+                            const delta = shiftsByTaskId[t.id];
+                            if (!delta || !t.isScheduled || !t['START DATE'] || !t['END DATE']) return t;
+                            const oldS = t['START DATE'] instanceof Date ? t['START DATE'] : new Date(t['START DATE']);
+                            const oldE = t['END DATE'] instanceof Date ? t['END DATE'] : new Date(t['END DATE']);
+                            return {
+                                ...t,
+                                'START DATE': new Date(oldS.getTime() + delta),
+                                'END DATE': new Date(oldE.getTime() + delta),
+                                shiftAssignments: t.shiftAssignments?.map(s => ({
+                                    ...s,
+                                    startTime: new Date(new Date(s.startTime).getTime() + delta),
+                                    endTime: new Date(new Date(s.endTime).getTime() + delta),
+                                })),
+                            };
+                        })
+                    );
+                    setNotification({
+                        message: `Lissage appliqué à ${Object.keys(shiftsByTaskId).length} tâche(s) sans retarder la fin d'arrêt.`,
+                        type: 'success',
+                    });
+                    setTimeout(() => setNotification(null), 4000);
+                }}
+            />
 
-            {/* Tooltip Render */}
-            {hoveredScheduledTask && isHoverDetailsEnabled && (
-                <div
-                    ref={tooltipRef}
-                    className="fixed z-[10000] pointer-events-none transition-all duration-300 transform scale-100 opacity-100"
-                    style={{
-                        left: tooltipInitialPos.x,
-                        top: tooltipInitialPos.y,
-                    }}
-                >
-                    <div className="bg-slate-900/90 border border-emerald-500/30 rounded-[2rem] p-6 shadow-2xl backdrop-blur-xl max-w-sm animate-in zoom-in-50 duration-200 ring-1 ring-white/10">
-                        <div className="absolute top-0 right-0 p-4 opacity-10 pointer-events-none">
-                            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1"><circle cx="12" cy="12" r="10" /><path d="M12 2v20M2 12h20" /></svg>
-                        </div>
+            {/* Live Notification Toasts Hub */}
+            <SchedulingToastHub />
 
-                        <div className="flex items-center gap-4 mb-4 pb-4 border-b border-white/5">
-                            <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0 shadow-[0_0_15px_rgba(16,185,129,0.1)]">
-                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
-                            </div>
-                            <div className="flex flex-col min-w-0">
-                                <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest leading-none mb-1">ID-{hoveredScheduledTask.id}</span>
-                                <span className="text-xs font-black text-white uppercase truncate tracking-tight">
-                                    {hoveredScheduledTask['GLOBAL TASKS']}
-                                </span>
-                            </div>
-                        </div>
+            {/* Tooltip Render (Opaque, Clean French Preview — No Native Title Overlap) */}
+            {hoveredScheduledTask && isHoverDetailsEnabled && (() => {
+                const rawTeam = (hoveredScheduledTask["TYPE D'EQUIPE"] || '').trim();
+                const disc = (hoveredScheduledTask.DISCIPLINE || '').trim();
+                const cleanTeam = rawTeam
+                    ? rawTeam.toLowerCase().startsWith(disc.toLowerCase())
+                        ? rawTeam
+                        : `${disc} ${rawTeam}`.trim()
+                    : 'Non assignée';
+                const taskCal =
+                    calendars.find(c => c.id === hoveredScheduledTask.calendarId) ||
+                    calendars.find(c => c.id === defaultCalendarId);
+                const hh = Math.round((hoveredScheduledTask.DUREE || 0) * (hoveredScheduledTask.EFFECTIF || 1));
 
-                        <div className="grid grid-cols-2 gap-4 text-[10px]">
-                            <div className="bg-black/40 p-3 rounded-xl border border-white/5">
-                                <span className="text-slate-500 uppercase font-black tracking-widest text-[7px] mb-1 block">Équipe Tactique</span>
-                                <span className="text-emerald-400 font-bold truncate block">
-                                    {hoveredScheduledTask.DISCIPLINE} {hoveredScheduledTask["TYPE D'EQUIPE"]}
-                                </span>
-                            </div>
-                            <div className="bg-black/40 p-3 rounded-xl border border-white/5">
-                                <span className="text-slate-500 uppercase font-black tracking-widest text-[7px] mb-1 block">Charge Travail</span>
-                                <span className="text-white font-bold block">
-                                    {hoveredScheduledTask.DUREE.toFixed(2)} h
-                                </span>
-                            </div>
-                            <div className="bg-emerald-500/5 p-3 rounded-xl border border-emerald-500/10">
-                                <span className="text-emerald-500/50 uppercase font-black tracking-widest text-[7px] mb-1 block">T0 - Déploiement</span>
-                                <span className="text-white font-bold block whitespace-nowrap">
-                                    {hoveredScheduledTask['START DATE']?.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                                </span>
-                            </div>
-                            <div className="bg-blue-500/5 p-3 rounded-xl border border-blue-500/10">
-                                <span className="text-blue-500/50 uppercase font-black tracking-widest text-[7px] mb-1 block">TX - Extraction</span>
-                                <span className="text-white font-bold block whitespace-nowrap">
-                                    {hoveredScheduledTask['END DATE']?.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                                </span>
-                            </div>
-                        </div>
-
-                        {hoveredScheduledTask.predecessor && hoveredScheduledTask.predecessor.length > 0 && (
-                            <div className="mt-4 pt-4 border-t border-white/5">
-                                <div className="flex items-center gap-2 mb-3">
-                                    <div className="w-1 h-1 rounded-full bg-purple-500"></div>
-                                    <span className="text-slate-500 uppercase font-black tracking-[0.2em] text-[7px]">Pre - Réquisits Tactiques</span>
+                return (
+                    <div
+                        ref={tooltipRef}
+                        className="fixed z-[10000] pointer-events-none transition-opacity duration-150"
+                        style={{
+                            left: tooltipInitialPos.x,
+                            top: tooltipInitialPos.y,
+                        }}
+                    >
+                        <div className="bg-[#091124] border border-emerald-500/40 rounded-2xl p-4 shadow-[0_20px_60px_rgba(0,0,0,0.85)] w-[360px] max-w-[92vw] ring-1 ring-white/10 space-y-3">
+                            {/* Header */}
+                            <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-white/10">
+                                <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                                        <span className="text-[10px] font-mono font-black px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                            #{hoveredScheduledTask.id}
+                                        </span>
+                                        {hoveredScheduledTask.OT && (
+                                            <span className="text-[10px] font-mono font-bold text-slate-400">
+                                                OT {hoveredScheduledTask.OT}
+                                            </span>
+                                        )}
+                                        <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300">
+                                            {disc || 'Général'}
+                                        </span>
+                                    </div>
+                                    <div className="text-xs font-black text-white leading-snug">
+                                        {hoveredScheduledTask['GLOBAL TASKS']}
+                                    </div>
+                                    {hoveredScheduledTask['Nom Equipement'] && (
+                                        <div className="text-[10px] text-slate-400 mt-0.5">
+                                            Équipement : <strong className="text-slate-200">{hoveredScheduledTask['Nom Equipement']}</strong>
+                                        </div>
+                                    )}
                                 </div>
-                                <div className="flex flex-wrap gap-1.5">
-                                    {hoveredScheduledTask.predecessor.map(predId => {
-                                        const predTask = tasks.find(t => t.id === predId);
-                                        return (
-                                            <div key={predId} className="px-2 py-1 bg-white/[0.03] rounded-lg text-[8px] text-slate-400 border border-white/5 flex items-center gap-2 group/tip">
-                                                <div className="w-1 h-1 rounded-full bg-slate-600 transition-colors group-hover/tip:bg-purple-400"></div>
-                                                <span className="font-bold">{predTask ? predTask['GLOBAL TASKS'] : `ID: ${predId}`}</span>
-                                            </div>
-                                        );
-                                    })}
+                            </div>
+
+                            {/* Key Metrics Grid */}
+                            <div className="grid grid-cols-2 gap-2 text-[11px]">
+                                <div className="bg-[#0d1830] px-3 py-2 rounded-xl border border-white/[0.07]">
+                                    <span className="text-slate-400 uppercase font-black text-[9px] block">Équipe Assignée</span>
+                                    <span className="text-emerald-300 font-bold truncate block mt-0.5">{cleanTeam}</span>
+                                </div>
+                                <div className="bg-[#0d1830] px-3 py-2 rounded-xl border border-white/[0.07]">
+                                    <span className="text-slate-400 uppercase font-black text-[9px] block">Volume &amp; Effectif</span>
+                                    <span className="text-white font-mono font-bold block mt-0.5">
+                                        {hoveredScheduledTask.DUREE.toFixed(1)}h · {hoveredScheduledTask.EFFECTIF || 1}p · {hh} H-H
+                                    </span>
+                                </div>
+                                <div className="bg-[#0d1830] px-3 py-2 rounded-xl border border-emerald-500/20">
+                                    <span className="text-emerald-400 uppercase font-black text-[9px] block">Début Planifié</span>
+                                    <span className="text-white font-mono font-bold block mt-0.5 whitespace-nowrap">
+                                        {hoveredScheduledTask['START DATE']?.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) || '-'}
+                                    </span>
+                                </div>
+                                <div className="bg-[#0d1830] px-3 py-2 rounded-xl border border-blue-500/20">
+                                    <span className="text-sky-400 uppercase font-black text-[9px] block">Fin Planifiée</span>
+                                    <span className="text-white font-mono font-bold block mt-0.5 whitespace-nowrap">
+                                        {hoveredScheduledTask['END DATE']?.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) || '-'}
+                                    </span>
                                 </div>
                             </div>
-                        )}
 
-                        <div className="mt-4 pt-4 border-t border-white/5 flex justify-between items-center">
-                            <div className="flex gap-1">
-                                {[1, 2, 3].map(i => <div key={i} className="w-4 h-0.5 bg-emerald-500/20 rounded-full"></div>)}
+                            {/* Calendar & Predecessors */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-300 pt-1 border-t border-white/[0.07]">
+                                <span>
+                                    📅 <strong className="text-indigo-300">{taskCal?.name || 'Standard'}</strong>
+                                </span>
+                                {hoveredScheduledTask['Travaux a haut risque'] === 1 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/35 font-black">
+                                        ⚠️ Haut Risque
+                                    </span>
+                                )}
                             </div>
-                            <span className="text-[7px] font-black text-slate-600 uppercase tracking-widest">Protocol V3.0 Activated</span>
+
+                            {hoveredScheduledTask.predecessor && hoveredScheduledTask.predecessor.length > 0 && (
+                                <div className="pt-2 border-t border-white/[0.07] space-y-1">
+                                    <span className="text-slate-400 uppercase font-black text-[9px] block">
+                                        Prédécesseurs ({hoveredScheduledTask.predecessor.length})
+                                    </span>
+                                    <div className="flex flex-wrap gap-1">
+                                        {hoveredScheduledTask.predecessor.slice(0, 3).map(predId => {
+                                            const predTask = tasks.find(t => t.id === predId);
+                                            return (
+                                                <span key={predId} className="px-2 py-0.5 bg-white/[0.05] rounded-md text-[10px] text-slate-200 border border-white/10 truncate max-w-[310px]">
+                                                    #{predId} {predTask ? predTask['GLOBAL TASKS'] : ''}
+                                                </span>
+                                            );
+                                        })}
+                                        {hoveredScheduledTask.predecessor.length > 3 && (
+                                            <span className="px-2 py-0.5 bg-white/[0.05] rounded-md text-[10px] text-slate-400">
+                                                +{hoveredScheduledTask.predecessor.length - 3} autre(s)
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     </div>
-                </div>
-            )}
+                );
+            })()}
 
             {duplicateConfirmState && (
                 <DuplicateConfirmModal
@@ -4367,281 +5229,453 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                     onBack={() => setStep('scheduling')}
                 />
             ) : (
-                <main className="p-4 sm:p-6 lg:p-8 flex flex-col gap-8 w-full">
-                    <div className="relative w-full">
-                        <div className="flex flex-col gap-6 relative">
-                            {/* Tactical Filter Control Center */}
-                            <div className="bg-slate-900/40 backdrop-blur-2xl p-6 rounded-[2.5rem] border border-white/5 shadow-2xl relative group/filter z-40">
-                                <div className="absolute top-0 right-0 w-64 h-64 bg-emerald-500/5 blur-[100px] rounded-full -translate-y-1/2 translate-x-1/2 pointer-events-none group-hover/filter:bg-emerald-500/10 transition-colors duration-1000"></div>
+                <main className="p-4 sm:p-6 lg:p-8 flex flex-col gap-6 w-full">
+                    {/* Planning Top Bar: Sub-Tabs + Calendrier (Max/j) + Début Shift + Horizon */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 bg-[#0b1220] border border-slate-800 rounded-2xl p-2.5">
+                        <div className="flex items-center gap-2">
+                            <button
+                                onClick={() => setPlanningSubTab('tasks')}
+                                className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center gap-2 ${
+                                    planningSubTab === 'tasks'
+                                        ? 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-950/40'
+                                        : 'text-slate-400 hover:text-white hover:bg-white/5'
+                                }`}
+                            >
+                                <span>Tâches &amp; Ordonnancement</span>
+                                <span className={`px-2 py-0.5 rounded-md text-[10px] font-mono ${planningSubTab === 'tasks' ? 'bg-black/15 text-slate-950' : 'bg-slate-800 text-slate-300'}`}>
+                                    {tasks.length}
+                                </span>
+                            </button>
+                            <button
+                                onClick={() => setPlanningSubTab('teams')}
+                                className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center gap-2 ${
+                                    planningSubTab === 'teams'
+                                        ? 'bg-blue-500 text-white shadow-md shadow-blue-950/40'
+                                        : 'text-slate-400 hover:text-white hover:bg-white/5'
+                                }`}
+                            >
+                                <span>Équipes &amp; Charge</span>
+                                <span className={`px-2 py-0.5 rounded-md text-[10px] font-mono ${planningSubTab === 'teams' ? 'bg-black/20 text-white' : 'bg-slate-800 text-slate-300'}`}>
+                                    {activeTeamsSummary.teamCount} éq. · {activeTeamsSummary.totalManpower} pers.
+                                </span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setIsFlowStudioOpen(true)}
+                                className="px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center gap-2 bg-gradient-to-r from-cyan-500/15 to-indigo-500/15 hover:from-cyan-500/30 hover:to-indigo-500/30 border border-cyan-500/35 text-cyan-200 hover:text-white shadow-sm"
+                                title="Ouvrir la Carte Métro du Flux & Chemin Critique, le Gantt Mobilité des Équipes et la Co-Activité par Équipement"
+                            >
+                                <span>🌊 Flux &amp; Mobilité</span>
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-mono bg-cyan-500/20 text-cyan-200">
+                                    {scheduledTaskCount}
+                                </span>
+                            </button>
+                        </div>
 
-                                <div className="flex flex-col gap-8 relative z-10">
-                                    {/* Header & Main Dropdowns */}
-                                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-8">
-                                        <div className="flex-1">                                            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                                            <div className="group/field relative">
-                                                <span className="absolute -top-2 left-4 px-2 text-[8px] font-black text-slate-500 uppercase tracking-widest bg-slate-900 border border-white/5 z-20 transition-colors group-hover/field:text-emerald-400">Discipline</span>
-                                                <MultiSelectDropdown options={disciplines} selected={filters.discipline} onChange={s => setFilters(f => ({ ...f, discipline: s }))} placeholder="Toutes les Disciplines" />
-                                            </div>
-                                            <div className="group/field relative">
-                                                <span className="absolute -top-2 left-4 px-2 text-[8px] font-black text-slate-500 uppercase tracking-widest bg-slate-900 border border-white/5 z-20 transition-colors group-hover/field:text-blue-400">Équipement</span>
-                                                <MultiSelectDropdown options={equipments} selected={filters.equipment} onChange={s => setFilters(f => ({ ...f, equipment: s }))} placeholder="Tous les Équipements" />
-                                            </div>
-                                            <div className="group/field relative">
-                                                <span className="absolute -top-2 left-4 px-2 text-[8px] font-black text-slate-500 uppercase tracking-widest bg-slate-900 border border-white/5 z-20 transition-colors group-hover/field:text-purple-400">Famille</span>
-                                                <MultiSelectDropdown options={families} selected={filters.family} onChange={s => setFilters(f => ({ ...f, family: s }))} placeholder="Toutes les Familles" />
-                                            </div>
-                                            <div className="group/field relative">
-                                                <span className="absolute -top-2 left-4 px-2 text-[8px] font-black text-slate-500 uppercase tracking-widest bg-slate-900 border border-white/5 z-20 transition-colors group-hover/field:text-cyan-400">Maintenance</span>
-                                                <MultiSelectDropdown options={maintenanceTypes} selected={filters.maintenanceType} onChange={s => setFilters(f => ({ ...f, maintenanceType: s }))} placeholder="Tous les Types" />
-                                            </div>
-                                        </div>
-                                        </div>
-
-                                        {/* Toggles Group */}
-                                        <div className="flex flex-row items-center gap-6 bg-black/40 p-3 rounded-2xl border border-white/5 shadow-inner self-start lg:self-auto min-w-fit">
-                                            <button
-                                                onClick={() => setFilters(f => ({ ...f, showUnscheduledOnly: !f.showUnscheduledOnly, showScheduledOnly: false }))}
-                                                className={`flex items-center gap-3 px-4 py-2.5 rounded-xl transition-all border ${filters.showUnscheduledOnly ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.1)]' : 'border-transparent text-slate-500 hover:text-white hover:bg-white/5'}`}
-                                            >
-                                                <div className={`w-2 h-2 rounded-full ${filters.showUnscheduledOnly ? 'bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.8)]' : 'bg-slate-600'}`}></div>
-                                                <span className="text-[10px] font-black uppercase tracking-widest">Non Ordonnancées</span>
-                                            </button>
-                                            <div className="w-px h-6 bg-white/5"></div>
-                                            <button
-                                                onClick={() => setFilters(f => ({ ...f, multiDisciplineOnly: !f.multiDisciplineOnly }))}
-                                                className={`flex items-center gap-3 px-4 py-2.5 rounded-xl transition-all border ${filters.multiDisciplineOnly ? 'bg-purple-500/10 border-purple-500/30 text-purple-400 shadow-[0_0_20px_rgba(168,85,247,0.1)]' : 'border-transparent text-slate-500 hover:text-white hover:bg-white/5'}`}
-                                            >
-                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" className={`${filters.multiDisciplineOnly ? 'text-purple-400' : 'text-slate-600'}`}><path d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" /></svg>
-                                                <span className="text-[10px] font-black uppercase tracking-widest">Multi-Discipline</span>
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    {/* Advanced Tactical Search */}
-                                    <div className="relative group/search">
-                                        <div className="absolute inset-0 bg-gradient-to-r from-emerald-500/5 via-blue-500/5 to-purple-500/5 rounded-2xl blur-xl opacity-50 group-hover/search:opacity-100 transition-opacity"></div>
-                                        <div className="relative">
-                                            <input
-                                                type="search"
-                                                value={searchTerm}
-                                                onChange={(e) => setSearchTerm(e.target.value)}
-                                                placeholder="SCANNAGE DES MISSIONS, EQUIPEMENTS OU FAMILLES D'ACTIFS..."
-                                                className="w-full bg-black/60 border border-white/5 rounded-2xl py-5 pl-14 pr-6 text-white placeholder-slate-500 focus:ring-1 focus:ring-emerald-500/50 focus:border-emerald-500/30 focus:outline-none transition-all font-mono text-[11px] tracking-widest shadow-2xl"
-                                            />
-                                            <div className="absolute inset-y-0 left-0 pl-5 flex items-center pointer-events-none text-emerald-500/50 group-hover/search:text-emerald-400 transition-colors">
-                                                <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                                                </svg>
-                                            </div>
-                                            <div className="absolute inset-y-0 right-0 pr-6 flex items-center pointer-events-none">
-                                                <kbd className="hidden sm:inline-flex items-center px-2 py-1 bg-white/5 border border-white/5 rounded text-[8px] font-black text-slate-500 uppercase tracking-widest">Ctrl K</kbd>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
+                        {/* Single Default Calendar Selector + Manage + Horizon */}
+                        <div className="flex flex-wrap items-center gap-3 px-1">
+                            <div className="flex items-center gap-2">
+                                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Calendrier par défaut</span>
+                                <select
+                                    value={defaultCalendarId}
+                                    onChange={e => {
+                                        const nextId = e.target.value;
+                                        setDefaultCalendarId(nextId);
+                                        const cal = calendars.find(c => c.id === nextId);
+                                        if (cal) {
+                                            if (cal.mode === '24H') {
+                                                setDailyDurationLimit(24);
+                                            } else {
+                                                if (cal.shiftDurationH > 0) setDailyDurationLimit(cal.shiftDurationH);
+                                                if (cal.dailyIntervals?.[0]?.start) setShiftStartTime(cal.dailyIntervals[0].start);
+                                            }
+                                        }
+                                    }}
+                                    className="bg-[#080f1f] border border-slate-700 hover:border-emerald-500/60 focus:border-emerald-500 rounded-xl px-3 py-1.5 text-xs font-bold text-white focus:outline-none max-w-[340px]"
+                                >
+                                    {calendars.map(cal => (
+                                        <option key={cal.id} value={cal.id}>
+                                            {cal.id === defaultCalendarId ? '⭐ ' : ''}{cal.name} — {formatCalendarSummary(cal)}
+                                        </option>
+                                    ))}
+                                </select>
                             </div>
 
-                            {/* Action Bar */}
-                            <div className="bg-slate-900/80 backdrop-blur-xl p-4 rounded-t-3xl border-x border-t border-white/10 flex flex-col lg:flex-row justify-between items-center gap-6 relative z-[45] shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
-                                <div className="flex flex-wrap items-center gap-3">
-                                    {/* View Group */}
-                                    <div className="flex items-center bg-black/40 rounded-2xl p-1.5 border border-white/5 shadow-inner">
-                                        <button
-                                            onClick={() => setFilters(f => ({ ...f, showScheduledOnly: !f.showScheduledOnly, showUnscheduledOnly: false }))}
-                                            title="Filtrer Ordonnancées"
-                                            className={`w-10 h-10 flex items-center justify-center rounded-xl transition-all ${filters.showScheduledOnly ? 'bg-cyan-500 text-white shadow-lg shadow-cyan-500/20 border border-cyan-400/30' : 'text-slate-500 hover:text-white hover:bg-white/5'}`}
-                                        >
-                                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M3 3v18h18" /><path d="M18 17l-6-6-4 4-5-5" /></svg>
-                                        </button>
-                                        <button
-                                            onClick={() => setIsHoverDetailsEnabled(!isHoverDetailsEnabled)}
-                                            title="Aperçu au survol"
-                                            className={`w-10 h-10 flex items-center justify-center rounded-xl transition-all ${isHoverDetailsEnabled ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/20 border border-indigo-400/30' : 'text-slate-500 hover:text-white hover:bg-white/5'}`}
-                                        >
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
-                                        </button>
-                                        <div className="w-px h-6 bg-white/5 mx-1"></div>
-                                        <div className="relative" ref={columnMenuRef}>
-                                            <button
-                                                onClick={() => setIsColumnMenuOpen(!isColumnMenuOpen)}
-                                                title="Gérer les colonnes"
-                                                className={`w-10 h-10 flex items-center justify-center rounded-xl transition-all ${isColumnMenuOpen ? 'bg-slate-700 text-white border border-white/10' : 'text-slate-500 hover:text-white hover:bg-white/5'}`}
-                                            >
-                                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M9 17V7m0 10a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h2a2 2 0 012 2m0 10a2 2 0 002 2h2a2 2 0 002-2M9 7a2 2 0 012-2h2a2 2 0 012 2m0 10V7m0 10a2 2 0 00-2 2" /></svg>
-                                            </button>
-                                            {isColumnMenuOpen && (
-                                                <div className="absolute top-full left-0 mt-3 w-72 bg-slate-900 border border-white/10 rounded-2xl shadow-2xl z-50 p-4 max-h-[60vh] overflow-y-auto animate-in slide-in-from-top-2 fade-in duration-200 backdrop-blur-2xl">
-                                                    <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-4 px-2 border-b border-white/5 pb-2">Inventaire des Colonnes</h4>
-                                                    <div className="grid grid-cols-1 gap-1">
-                                                        {columnDefs.map(col => (
-                                                            <button
-                                                                key={col.key}
-                                                                onClick={() => !col.isSystem && handleColumnVisibility(col.key)}
-                                                                className={`flex items-center gap-3 p-2.5 rounded-xl transition-all text-left group/col ${col.visible ? 'bg-emerald-500/5 text-emerald-100' : 'hover:bg-white/5 text-slate-500'}`}
-                                                            >
-                                                                <div className={`w-4 h-4 rounded border transition-all flex items-center justify-center ${col.visible ? 'bg-emerald-500 border-emerald-400' : 'border-slate-700 group-hover/col:border-slate-600'}`}>
-                                                                    {col.visible && <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="4"><path d="M5 13l4 4L19 7" /></svg>}
-                                                                </div>
-                                                                <span className="text-[10px] font-black uppercase tracking-widest">{col.label}</span>
-                                                            </button>
-                                                        ))}
-                                                    </div>
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
+                            <button
+                                type="button"
+                                onClick={() => setIsCalendarManagerOpen(true)}
+                                title="Gérer les calendriers de travail, week-ends, pauses et jours fériés"
+                                className="px-3.5 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-300 hover:text-white text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all"
+                            >
+                                <span>📅</span>
+                                <span>Gérer</span>
+                            </button>
 
-                                    {/* Action Group */}
-                                    <div className="flex items-center bg-black/40 rounded-2xl p-1.5 border border-white/5 shadow-inner">
-                                        <button onClick={() => setIsAddTaskModalOpen(true)} title="Ajouter Mission" className="w-10 h-10 flex items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500 hover:text-white transition-all active:scale-95 shadow-lg shadow-emerald-500/10">
-                                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 4v16m8-8H4" /></svg>
-                                        </button>
-                                        <button onClick={handleDuplicateSelectedTasks} disabled={selectedTaskIds.length === 0} title="Dupliquer Sélection" className="w-10 h-10 flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-white/5 disabled:opacity-20 disabled:cursor-not-allowed transition-all active:scale-95">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M8 16H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2m-6 12h8a2 2 0 0 02-2v-8a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2z" /></svg>
-                                        </button>
-                                        <button onClick={() => setIsDeleteConfirmOpen(true)} disabled={selectedTaskIds.length === 0} title="Supprimer Sélection" className="w-10 h-10 flex items-center justify-center rounded-xl text-slate-400 hover:text-red-400 hover:bg-red-500/10 disabled:opacity-20 disabled:cursor-not-allowed transition-all active:scale-95">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
-                                        </button>
-                                        <div className="w-px h-6 bg-white/5 mx-1"></div>
-                                        <button onClick={handleOpenDependencyModal} disabled={dependencySelectionId === null} title="Maillage Dépendances" className={`w-10 h-10 flex items-center justify-center rounded-xl transition-all active:scale-95 disabled:opacity-20 ${dependencySelectionId ? 'bg-purple-500/10 text-purple-400 border border-purple-500/20' : 'text-slate-500 hover:text-white hover:bg-white/5'}`}>
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" /></svg>
-                                        </button>
-                                    </div>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setPendingOpenSchedulingAfterPreFlight(false);
+                                    setIsPreFlightModalOpen(true);
+                                }}
+                                title="Vérifier les prérequis avant ordonnancement (Calendriers, Fenêtre d'arrêt, Qualité des tâches)"
+                                className={`px-3 py-1.5 rounded-xl border text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all ${
+                                    isPreFlightConfirmed
+                                        ? 'bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/35 text-emerald-300'
+                                        : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/45 text-amber-200 animate-pulse'
+                                }`}
+                            >
+                                <span>🛡️</span>
+                                <span>{isPreFlightConfirmed ? 'Pré-contrôle OK' : 'Pré-contrôle'}</span>
+                            </button>
 
-                                    {/* System Group */}
-                                    <div className="flex items-center bg-black/40 rounded-2xl p-1.5 border border-white/5 shadow-inner">
-                                        <button onClick={handleUndo} disabled={history.length === 0} title="Annuler (Undo)" className="w-10 h-10 flex items-center justify-center rounded-xl text-slate-500 hover:text-white hover:bg-white/5 disabled:opacity-20 transition-all active:scale-95">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M11 15l-3-3m0 0l3-3m-3 3h8A5 5 0 0118 18v-3" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                                        </button>
-                                        <button onClick={handleRedo} disabled={redoHistory.length === 0} title="Rétablir (Redo)" className="w-10 h-10 flex items-center justify-center rounded-xl text-slate-500 hover:text-white hover:bg-white/5 disabled:opacity-20 transition-all active:scale-95">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M13 15l3-3m0 0l-3-3m3 3H8a5 5 0 00-5 5v3" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                                        </button>
-                                        <div className="flex flex-col mx-1">
-                                            <button onClick={() => handleMoveTask('up')} disabled={!canMoveUp} className="w-8 h-5 flex items-center justify-center text-slate-600 hover:text-white disabled:opacity-20 transition-all"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4"><path d="M18 15l-6-6-6 6" /></svg></button>
-                                            <button onClick={() => handleMoveTask('down')} disabled={!canMoveDown} className="w-8 h-5 flex items-center justify-center text-slate-600 hover:text-white disabled:opacity-20 transition-all"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4"><path d="M6 9l6 6 6-6" /></svg></button>
-                                        </div>
-                                        <div className="w-px h-6 bg-white/5 mx-1"></div>
-                                        <button onClick={handleExportProgress} title="Export Tactique (Excel)" className="w-10 h-10 flex items-center justify-center rounded-xl text-slate-500 hover:text-emerald-400 hover:bg-emerald-500/10 transition-all active:scale-95">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
-                                        </button>
-                                        <button onClick={handleResetAllScheduling} title="Reset Intégral" className="w-10 h-10 flex items-center justify-center rounded-xl text-slate-500 hover:text-red-500 hover:bg-red-500/20 transition-all active:scale-95">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
-                                        </button>
-                                    </div>
+                            {shutdownParams?.shutdownStart && shutdownParams?.shutdownEnd && (
+                                <div className="hidden xl:flex items-center gap-1.5 bg-[#080f1f] border border-slate-800 rounded-xl px-3 py-1.5 text-[11px] font-mono text-slate-300">
+                                    <span className="text-[9px] font-black uppercase tracking-wider text-slate-500 mr-1">Horizon</span>
+                                    <span className="text-emerald-300">{new Date(shutdownParams.shutdownStart).toLocaleDateString('fr-FR')}</span>
+                                    <span className="text-slate-600">→</span>
+                                    <span className="text-blue-300">{new Date(shutdownParams.shutdownEnd).toLocaleDateString('fr-FR')}</span>
                                 </div>
+                            )}
+                        </div>
+                    </div>
 
-                                <div className="flex flex-col items-center">
-                                    <div className="flex items-center gap-2 mb-1">
-                                        <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Durée Sélectionnée</span>
-                                        <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></div>
-                                    </div>
-                                    <div className="flex items-baseline gap-2">
-                                        <span className="text-3xl font-black text-white tabular-nums tracking-tighter italic">{selectedDuration.toFixed(2)}</span>
-                                        <span className="text-xs font-black text-emerald-500 uppercase tracking-widest">Heures</span>
-                                    </div>
-                                    <div className="flex gap-4 mt-2 h-2 w-full bg-slate-800 rounded-full overflow-hidden shadow-inner flex-nowrap shrink-0">
-                                        {Object.entries(selectedDisciplineBreakdown).map(([disc, dur], idx) => (
-                                            <div
-                                                key={disc}
-                                                className="h-full transition-all duration-1000"
-                                                style={{
-                                                    width: `${(dur / (selectedDuration || 1)) * 100}%`,
-                                                    backgroundColor: HIGH_CONTRAST_COLORS[idx % HIGH_CONTRAST_COLORS.length],
-                                                    minWidth: '2px' // Ensures tiny slivers are still somewhat visible
-                                                }}
-                                                title={`${disc}: ${dur.toFixed(1)}h`}
-                                            />
-                                        ))}
-                                    </div>
-                                    <div className="flex flex-wrap items-center justify-center gap-1.5 mt-3 -mb-1 max-w-[220px]">
-                                        {Object.entries(selectedDisciplineBreakdown).map(([disc, dur], idx) => (
-                                            <div key={disc} className="flex items-center gap-1 px-1.5 py-0.5 rounded border border-white/10 bg-black/40 hover:bg-white/5 transition-colors cursor-default" title={`${disc}: ${dur.toFixed(1)}H`}>
-                                                <div className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: HIGH_CONTRAST_COLORS[idx % HIGH_CONTRAST_COLORS.length] }}></div>
-                                                <span className="text-[9px] font-black text-white">{disc}</span>
-                                                <span className="text-[9px] font-bold text-slate-400">({dur.toFixed(1)}h)</span>
+                    {planningSubTab === 'teams' ? (
+                        <div className="w-full relative" ref={resourcePanelRef}>
+                            <ResourceStatusPanel
+                                tasks={tasks}
+                                dailyDurationLimit={dailyDurationLimit}
+                                setDailyDurationLimit={setDailyDurationLimit}
+                                shiftStartTime={shiftStartTime}
+                                setShiftStartTime={setShiftStartTime}
+                                onViewTeamTasks={handleViewTeamTasks}
+                                onRenameTeam={handleRenameTeam}
+                                tagsByTeam={tagsByTeam}
+                                shutdownParams={shutdownParams}
+                            />
+                        </div>
+                    ) : (
+                    <div className="relative w-full">
+                        <div className="flex flex-col gap-3 relative">
+                            {/* Compact 1-Line Search & Filter Bar (+35% more room for the table!) */}
+                            {(() => {
+                                const activeFilterCount =
+                                    filters.discipline.length +
+                                    filters.equipment.length +
+                                    filters.family.length +
+                                    filters.maintenanceType.length;
+                                const unschedCount = tasks.filter(t => !(t.isScheduled && t['START DATE'] && t['END DATE'])).length;
+                                return (
+                                    <div className="bg-[#0b1120] border border-white/[0.08] rounded-2xl px-4 py-3 shadow-xl relative z-40 space-y-3">
+                                        <div className="flex flex-wrap items-center gap-2.5">
+                                            {/* Compact Tactical Search */}
+                                            <div className="relative flex-1 min-w-[240px]">
+                                                <input
+                                                    type="search"
+                                                    value={searchTerm}
+                                                    onChange={(e) => setSearchTerm(e.target.value)}
+                                                    placeholder="Rechercher une tâche, OT, équipement ou discipline..."
+                                                    className="w-full bg-[#060911] border border-white/10 rounded-xl py-2 pl-9 pr-14 text-xs text-white placeholder-slate-500 focus:border-cyan-400/60 focus:outline-none transition-all"
+                                                />
+                                                <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                                                </svg>
+                                                <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 bg-white/5 border border-white/10 rounded text-[8px] font-black text-slate-500 uppercase absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none">Ctrl K</kbd>
                                             </div>
-                                        ))}
+
+                                            {/* Quick Status Pills */}
+                                            <button
+                                                type="button"
+                                                onClick={() => setFilters(f => ({ ...f, showUnscheduledOnly: !f.showUnscheduledOnly, showScheduledOnly: false }))}
+                                                className={`px-3 py-2 rounded-xl text-[11px] font-black border transition-all flex items-center gap-2 ${
+                                                    filters.showUnscheduledOnly
+                                                        ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                                                        : 'bg-white/[0.03] border-white/10 text-slate-300 hover:text-white hover:bg-white/[0.07]'
+                                                }`}
+                                            >
+                                                <span className={`w-2 h-2 rounded-full ${unschedCount > 0 ? 'bg-amber-400' : 'bg-emerald-400'}`} />
+                                                <span>En attente ({unschedCount})</span>
+                                            </button>
+
+                                            <button
+                                                type="button"
+                                                onClick={() => setFilters(f => ({ ...f, showScheduledOnly: !f.showScheduledOnly, showUnscheduledOnly: false }))}
+                                                className={`px-3 py-2 rounded-xl text-[11px] font-black border transition-all flex items-center gap-2 ${
+                                                    filters.showScheduledOnly
+                                                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                                                        : 'bg-white/[0.03] border-white/10 text-slate-300 hover:text-white hover:bg-white/[0.07]'
+                                                }`}
+                                            >
+                                                <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                                                <span>Planifiées</span>
+                                            </button>
+
+                                            <button
+                                                type="button"
+                                                onClick={() => setFilters(f => ({ ...f, multiDisciplineOnly: !f.multiDisciplineOnly }))}
+                                                className={`px-3 py-2 rounded-xl text-[11px] font-black border transition-all ${
+                                                    filters.multiDisciplineOnly
+                                                        ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
+                                                        : 'bg-white/[0.03] border-white/10 text-slate-300 hover:text-white hover:bg-white/[0.07]'
+                                                }`}
+                                            >
+                                                Multi-Disc.
+                                            </button>
+
+                                            {/* Expandable Advanced Filters Button */}
+                                            <button
+                                                type="button"
+                                                onClick={() => setIsFilterDrawerOpen(v => !v)}
+                                                className={`px-3 py-2 rounded-xl text-[11px] font-black border transition-all flex items-center gap-1.5 ${
+                                                    isFilterDrawerOpen || activeFilterCount > 0
+                                                        ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                                                        : 'bg-white/[0.03] border-white/10 text-slate-300 hover:text-white hover:bg-white/[0.07]'
+                                                }`}
+                                            >
+                                                <SlidersHorizontal className="w-3.5 h-3.5" />
+                                                <span>Filtres</span>
+                                                {activeFilterCount > 0 && (
+                                                    <span className="px-1.5 py-0.5 rounded bg-cyan-400 text-slate-950 text-[9px] font-mono font-black">
+                                                        {activeFilterCount}
+                                                    </span>
+                                                )}
+                                            </button>
+                                        </div>
+
+                                        {isFilterDrawerOpen && (
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 pt-2 border-t border-white/[0.06]">
+                                                <div className="relative">
+                                                    <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider mb-1 block">Discipline</span>
+                                                    <MultiSelectDropdown options={disciplines} selected={filters.discipline} onChange={s => setFilters(f => ({ ...f, discipline: s }))} placeholder="Toutes les Disciplines" />
+                                                </div>
+                                                <div className="relative">
+                                                    <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider mb-1 block">Équipement</span>
+                                                    <MultiSelectDropdown options={equipments} selected={filters.equipment} onChange={s => setFilters(f => ({ ...f, equipment: s }))} placeholder="Tous les Équipements" />
+                                                </div>
+                                                <div className="relative">
+                                                    <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider mb-1 block">Famille</span>
+                                                    <MultiSelectDropdown options={families} selected={filters.family} onChange={s => setFilters(f => ({ ...f, family: s }))} placeholder="Toutes les Familles" />
+                                                </div>
+                                                <div className="relative">
+                                                    <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider mb-1 block">Maintenance</span>
+                                                    <MultiSelectDropdown options={maintenanceTypes} selected={filters.maintenanceType} onChange={s => setFilters(f => ({ ...f, maintenanceType: s }))} placeholder="Tous les Types" />
+                                                </div>
+                                            </div>
+                                        )}
                                     </div>
+                                );
+                            })()}
+
+                            {/* Contextual Obsidian Tactical Action Bar */}
+                            <div
+                                className={`backdrop-blur-xl px-4 py-2.5 rounded-t-2xl border-x border-t flex flex-wrap justify-between items-center gap-3 relative z-[45] transition-all ${
+                                    selectedTaskIds.length > 0
+                                        ? 'bg-cyan-950/50 border-cyan-400/40 shadow-[0_0_30px_rgba(6,182,212,0.15)]'
+                                        : 'bg-[#0b1120] border-white/[0.08]'
+                                }`}
+                            >
+                                {/* Left: Clear Labeled Pill Actions */}
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                        onClick={() => setIsAddTaskModalOpen(true)}
+                                        className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/35 text-[11px] font-black transition-all flex items-center gap-1.5"
+                                    >
+                                        <span>+</span>
+                                        <span>Tâche</span>
+                                    </button>
+
+                                    <button
+                                        onClick={handleDuplicateSelectedTasks}
+                                        disabled={selectedTaskIds.length === 0}
+                                        title="Dupliquer la sélection"
+                                        className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.10] border border-white/10 text-slate-300 hover:text-white disabled:opacity-25 disabled:cursor-not-allowed text-[11px] font-bold transition-all"
+                                    >
+                                        Dupliquer
+                                    </button>
+
+                                    <button
+                                        onClick={() => setIsDeleteConfirmOpen(true)}
+                                        disabled={selectedTaskIds.length === 0}
+                                        title="Supprimer la sélection"
+                                        className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-red-500/20 border border-white/10 hover:border-red-400/40 text-slate-300 hover:text-red-300 disabled:opacity-25 disabled:cursor-not-allowed text-[11px] font-bold transition-all"
+                                    >
+                                        Supprimer
+                                    </button>
+
+                                    <button
+                                        onClick={handleOpenDependencyModal}
+                                        disabled={dependencySelectionId === null}
+                                        title="Gérer les dépendances de la tâche ciblée"
+                                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition-all disabled:opacity-25 disabled:cursor-not-allowed ${
+                                            dependencySelectionId
+                                                ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
+                                                : 'bg-white/[0.04] border-white/10 text-slate-300 hover:text-white'
+                                        }`}
+                                    >
+                                        🔗 Liens
+                                    </button>
+
+                                    <span className="w-px h-5 bg-white/10 mx-0.5" />
+
+                                    <button onClick={handleUndo} disabled={history.length === 0} title="Annuler (Ctrl+Z)" className="px-2 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/10 text-slate-300 disabled:opacity-25 text-xs font-black">↩</button>
+                                    <button onClick={handleRedo} disabled={redoHistory.length === 0} title="Rétablir (Ctrl+Y)" className="px-2 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/10 text-slate-300 disabled:opacity-25 text-xs font-black">↪</button>
+                                    <button onClick={() => handleMoveTask('up')} disabled={!canMoveUp} title="Monter la tâche" className="px-1.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/10 text-slate-300 disabled:opacity-25 text-[10px] font-black">▲</button>
+                                    <button onClick={() => handleMoveTask('down')} disabled={!canMoveDown} title="Descendre la tâche" className="px-1.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/10 text-slate-300 disabled:opacity-25 text-[10px] font-black">▼</button>
+
+                                    <span className="w-px h-5 bg-white/10 mx-0.5" />
+
+                                    <div className="relative" ref={columnMenuRef}>
+                                        <button
+                                            onClick={() => setIsColumnMenuOpen(!isColumnMenuOpen)}
+                                            className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition-all ${
+                                                isColumnMenuOpen ? 'bg-white/15 border-white/30 text-white' : 'bg-white/[0.04] border-white/10 text-slate-300 hover:text-white'
+                                            }`}
+                                        >
+                                            Colonnes
+                                        </button>
+                                        {isColumnMenuOpen && (
+                                            <div className="absolute top-full left-0 mt-2 w-64 bg-[#0b1327] border border-white/15 rounded-2xl shadow-2xl z-50 p-3 max-h-[60vh] overflow-y-auto backdrop-blur-2xl">
+                                                <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2.5 px-2 border-b border-white/10 pb-2">Colonnes visibles</h4>
+                                                <div className="grid grid-cols-1 gap-1">
+                                                    {columnDefs.map(col => (
+                                                        <button
+                                                            key={col.key}
+                                                            onClick={() => !col.isSystem && handleColumnVisibility(col.key)}
+                                                            className={`flex items-center gap-2.5 p-2 rounded-xl transition-all text-left ${col.visible ? 'bg-emerald-500/10 text-emerald-100' : 'hover:bg-white/5 text-slate-400'}`}
+                                                        >
+                                                            <div className={`w-4 h-4 rounded border flex items-center justify-center ${col.visible ? 'bg-emerald-500 border-emerald-400' : 'border-slate-600'}`}>
+                                                                {col.visible && <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="4"><path d="M5 13l4 4L19 7" /></svg>}
+                                                            </div>
+                                                            <span className="text-[11px] font-bold">{col.label}</span>
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    <button
+                                        onClick={() => setIsHoverDetailsEnabled(!isHoverDetailsEnabled)}
+                                        title="Aperçu détaillé au survol"
+                                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition-all ${
+                                            isHoverDetailsEnabled ? 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200' : 'bg-white/[0.04] border-white/10 text-slate-400 hover:text-white'
+                                        }`}
+                                    >
+                                        👁️ Aperçu
+                                    </button>
+
+                                    <button onClick={handleExportProgress} title="Exporter vers Excel" className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-emerald-500/15 border border-white/10 text-slate-300 hover:text-emerald-300 text-[11px] font-bold transition-all">
+                                        📥 Excel
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        onClick={handleResetAllScheduling}
+                                        disabled={scheduledTaskCount === 0}
+                                        title="Supprimer tout l'ordonnancement du projet (conserve les tâches et données Excel)"
+                                        className="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-30 border border-rose-500/30 text-rose-300 hover:text-rose-200 text-[11px] font-bold transition-all flex items-center gap-1"
+                                    >
+                                        <span>🗑️</span>
+                                        <span className="hidden xl:inline">Réinit. Planning</span>
+                                    </button>
+
+                                    <NotificationToggleButton compact />
                                 </div>
 
-                                <div className="flex items-center gap-4">
-                                    {/* Live Scheduling Button */}
+                                {/* Center: Contextual Selection Pill (compact when 0, highlighted when > 0!) */}
+                                <div className="flex items-center gap-2">
+                                    {selectedTaskIds.length > 0 ? (
+                                        <div className="flex items-center gap-2.5 px-3 py-1 rounded-xl bg-cyan-500/15 border border-cyan-400/40">
+                                            <span className="text-xs font-black text-cyan-200">
+                                                {selectedTaskIds.length} sélectionnée(s)
+                                            </span>
+                                            <span className="text-slate-500">·</span>
+                                            <span className="text-xs font-mono font-black text-white">
+                                                {selectedDuration.toFixed(1)} h
+                                            </span>
+                                            <button
+                                                type="button"
+                                                onClick={() => setSelectedTaskIds([])}
+                                                className="text-[10px] text-cyan-300 hover:text-white ml-1"
+                                                title="Tout désélectionner"
+                                            >
+                                                ✕
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <span className="text-[11px] font-mono text-slate-400 hidden xl:inline">
+                                            {filteredTasks.length} tâche(s) affichée(s)
+                                        </span>
+                                    )}
+                                </div>
+
+                                {/* Right: Primary Tactical Actions */}
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={openBulkCalendarPicker}
+                                        disabled={selectedTaskIds.length === 0}
+                                        className="px-3 py-2 rounded-xl bg-violet-500/15 hover:bg-violet-500 border border-violet-400/40 disabled:opacity-25 text-violet-200 hover:text-white text-[11px] font-black transition-all"
+                                        title="Affecter un calendrier aux tâches sélectionnées"
+                                    >
+                                        📅 Calendrier ({selectedTaskIds.length})
+                                    </button>
+
                                     <button
                                         onClick={() => setIsLiveSchedulingOpen(true)}
                                         disabled={!shutdownParams}
-                                        className="group relative flex items-center gap-2.5 px-5 py-4 bg-indigo-600/20 hover:bg-indigo-600 border border-indigo-500/40 hover:border-indigo-400 disabled:bg-slate-800 disabled:opacity-20 text-indigo-300 hover:text-white rounded-2xl transition-all shadow-lg shadow-indigo-900/20 hover:shadow-indigo-900/40 active:scale-95 overflow-hidden"
-                                        title="Ouvrir le mode Live Scheduling avec Gantt en temps réel"
+                                        className="px-3.5 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500 border border-indigo-400/40 disabled:opacity-25 text-indigo-200 hover:text-white text-[11px] font-black transition-all"
+                                        title="Ouvrir le mode Live Scheduling avec Gantt temps réel"
                                     >
-                                        <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:animate-shimmer"></div>
-                                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><rect x="3" y="4" width="18" height="3" rx="1" /><rect x="3" y="9" width="10" height="3" rx="1" /><rect x="3" y="14" width="14" height="3" rx="1" /></svg>
-                                        <span className="text-[9px] font-black uppercase tracking-widest">Live</span>
+                                        📊 Live
                                     </button>
 
                                     <button
-                                        onClick={() => setIsLiveSchedulingOpen(true)}
+                                        onClick={handleRequestOpenScheduling}
                                         disabled={selectedTaskIds.length === 0}
-                                        className="group relative flex items-center gap-3 px-6 py-4 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:opacity-20 text-white rounded-2xl transition-all shadow-xl shadow-indigo-900/40 active:scale-95 overflow-hidden"
-                                        title="Ouvrir le Live Scheduling avec les tâches sélectionnées"
+                                        className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 disabled:from-slate-800 disabled:to-slate-800 disabled:opacity-30 text-slate-950 disabled:text-slate-400 text-[11px] font-black transition-all shadow-lg shadow-emerald-500/20"
                                     >
-                                        <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:animate-shimmer"></div>
-                                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
-                                        <span className="text-[10px] font-black uppercase tracking-widest">Assistant ({selectedTaskIds.length})</span>
-                                    </button>
-
-                                    <button
-                                        onClick={() => setIsSchedulingModalOpen(true)}
-                                        disabled={selectedTaskIds.length === 0}
-                                        className="group relative flex items-center gap-3 px-8 py-4 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:opacity-20 text-white rounded-2xl transition-all shadow-xl shadow-emerald-900/40 active:scale-95 overflow-hidden"
-                                    >
-                                        <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:animate-shimmer"></div>
-                                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M13 5l7 7-7 7M5 5l7 7-7 7" /></svg>
-                                        <span className="text-[10px] font-black uppercase tracking-widest font-mono">Ordonnancer</span>
-                                    </button>
-
-                                    <button onClick={scrollToResources} className="w-14 h-14 flex items-center justify-center rounded-2xl bg-white/5 border border-white/5 text-emerald-400 hover:bg-emerald-500/10 hover:border-emerald-500/40 transition-all group active:scale-90">
-                                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="animate-bounce group-hover:scale-110 transition-transform"><path d="M19 14l-7 7m0 0l-7-7m7 7V3" /></svg>
+                                        ⚡ Ordonnancer ({selectedTaskIds.length})
                                     </button>
                                 </div>
                             </div>
 
                             {/* Table */}
                             <div
-                                className="overflow-auto bg-slate-900 rounded-b-3xl border-x border-b border-white/10 relative z-10 custom-scrollbar shadow-2xl"
-                                style={{ height: '700px' }}
+                                className="overflow-auto bg-[#080d1a] rounded-b-2xl border-x border-b border-white/[0.08] relative z-10 custom-scrollbar shadow-2xl"
+                                style={{ height: 'calc(100vh - 295px)', minHeight: '520px' }}
                                 ref={tableContainerRef}
                                 onScroll={handleTableScroll}
                             >
                                 <table className="text-xs text-left table-auto w-full relative border-separate border-spacing-0">
                                     <thead className="sticky top-0 z-40">
-                                        <tr className="bg-slate-900/95 backdrop-blur-xl shadow-[0_4px_20px_rgba(0,0,0,0.4)]">
-                                            <th className="p-4 w-12 text-center sticky left-0 bg-slate-900/95 z-50 border-r border-white/5 shadow-[2px_0_10px_rgba(0,0,0,0.5)]">
-                                                <div className="w-5 h-5 rounded-md border border-white/10 flex items-center justify-center bg-black/40">
-                                                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" className="text-slate-600"><path d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
-                                                </div>
+                                        <tr className="bg-[#0b1224] backdrop-blur-xl shadow-[0_4px_16px_rgba(0,0,0,0.45)]">
+                                            <th className="p-3 w-10 text-center sticky left-0 bg-[#0b1224] z-50 border-r border-white/[0.06]" title="Cibler pour Dépendances">
+                                                <span className="text-[10px] text-purple-400 font-black">🔗</span>
                                             </th>
-                                            <th className="p-4 w-12 text-center sticky left-12 bg-slate-900/95 z-50 border-r border-white/5 shadow-[2px_0_10px_rgba(0,0,0,0.5)]">
+                                            <th className="p-3 w-11 text-center sticky left-10 bg-[#0b1224] z-50 border-r border-white/[0.06]">
                                                 <button
                                                     onClick={() => handleSelectAll({ target: { checked: !areAllSelected } } as any)}
-                                                    className={`w-6 h-6 rounded-lg border transition-all flex items-center justify-center ${areAllSelected ? 'bg-emerald-500 border-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.4)]' : 'bg-black/40 border-white/10 hover:border-white/30'}`}
+                                                    className={`w-5 h-5 rounded-md border transition-all flex items-center justify-center mx-auto ${areAllSelected ? 'bg-cyan-500 border-cyan-400 shadow-[0_0_10px_rgba(6,182,212,0.4)]' : 'bg-black/40 border-white/15 hover:border-white/40'}`}
                                                 >
-                                                    {areAllSelected && <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="4"><path d="M5 13l4 4L19 7" /></svg>}
+                                                    {areAllSelected && <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="4"><path d="M5 13l4 4L19 7" /></svg>}
                                                 </button>
                                             </th>
-                                            <SortableHeader columnKey="id" title="Unités Tactiques" sortConfig={sortConfig} requestSort={requestSort} className="sticky left-24 bg-slate-900/95 z-50 w-[160px] shadow-[2px_0_10px_rgba(0,0,0,0.5)]" />
-                                            <th className="px-4 py-3 sticky left-[256px] bg-slate-900/95 z-50 w-[100px] border-r border-white/10 shadow-[2px_0_10px_rgba(0,0,0,0.5)]">
-                                                <div className="flex items-center justify-center gap-3">
+                                            <SortableHeader columnKey="id" title="ID & Régime" sortConfig={sortConfig} requestSort={requestSort} className="sticky left-[84px] bg-[#0b1224] z-50 w-[160px] border-r border-white/[0.06]" />
+                                            <th className="px-3 py-3 sticky left-[244px] bg-[#0b1224] z-50 w-[76px] border-r border-white/[0.06]">
+                                                <div className="flex items-center justify-center gap-1.5">
                                                     <button
                                                         onClick={() => handleToggleAllKeyEvents({ target: { checked: !areAllKeyEventsSelected } } as any)}
-                                                        className={`w-6 h-6 rounded-lg border transition-all flex items-center justify-center ${areAllKeyEventsSelected ? 'bg-amber-500 border-amber-400' : 'bg-black/40 border-white/10 hover:border-white/30'}`}
+                                                        title="Basculer tous les Jalons Clés"
+                                                        className={`w-5 h-5 rounded-md border transition-all flex items-center justify-center ${areAllKeyEventsSelected ? 'bg-amber-500 border-amber-400' : 'bg-black/40 border-white/15 hover:border-white/30'}`}
                                                     >
-                                                        <svg width="12" height="12" viewBox="0 0 24 24" fill={areAllKeyEventsSelected ? 'white' : 'currentColor'} stroke="none" className={areAllKeyEventsSelected ? '' : 'text-slate-600'}><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" /></svg>
+                                                        <svg width="11" height="11" viewBox="0 0 24 24" fill={areAllKeyEventsSelected ? 'white' : 'currentColor'} stroke="none" className={areAllKeyEventsSelected ? '' : 'text-slate-500'}><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" /></svg>
                                                     </button>
-                                                    <SortableHeader columnKey="isKeyEvent" title="KEY" sortConfig={sortConfig} requestSort={requestSort} />
+                                                    <span className="text-[9px] font-black text-slate-400 uppercase">Jalon</span>
                                                 </div>
                                             </th>
-                                            <th className="px-4 py-3 sticky left-[356px] bg-slate-900/95 z-50 w-[80px] border-r border-white/10 shadow-[2px_0_10px_rgba(0,0,0,0.5)]">
-                                                <div className="flex items-center justify-center text-[10px] font-black text-slate-500 uppercase tracking-widest">
-                                                    Actions
+                                            <th className="px-2 py-3 sticky left-[320px] bg-[#0b1224] z-50 w-[56px] border-r border-white/[0.08]">
+                                                <div className="flex items-center justify-center text-[9px] font-black text-slate-400 uppercase">
+                                                    ⋮
                                                 </div>
                                             </th>
 
@@ -4659,86 +5693,119 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                                             ))}
                                         </tr>
                                     </thead>
-                                    <tbody className="divide-y divide-white/[0.03]">
+                                    <tbody className="divide-y divide-white/[0.04]">
                                         <tr style={{ height: paddingTop }}></tr>
                                         {virtualRows.map(task => {
                                             const isSelected = selectedTaskIds.includes(task.id);
                                             const groupColors = task.multiDisciplineId ? multiDisciplineColorMap[task.multiDisciplineId] : null;
                                             return (
                                                 <tr key={task.id}
-                                                    className={`h-[50px] transition-all group/row ${openDropdownId === task.id ? 'relative z-50' : 'relative z-0'} ${isSelected
-                                                        ? 'bg-blue-500/10'
+                                                    className={`h-[48px] transition-colors group/row ${openDropdownId === task.id ? 'relative z-50' : 'relative z-0'} ${isSelected
+                                                        ? 'bg-cyan-500/[0.10]'
                                                         : groupColors
                                                             ? `${groupColors.bg} ${groupColors.hover}`
-                                                            : 'hover:bg-white/[0.02]'
+                                                            : 'bg-[#080d1a] hover:bg-white/[0.04]'
                                                         }`}
                                                     onMouseEnter={(e) => handleRowMouseEnter(task, e)}
                                                     onMouseMove={handleRowMouseMove}
                                                     onMouseLeave={handleRowMouseLeave}
                                                 >
-                                                    <td className="p-4 w-12 text-center sticky left-0 bg-inherit z-10 border-r border-white/5 transition-colors">
-                                                        <input
-                                                            type="radio"
-                                                            name="dependency-select"
-                                                            checked={dependencySelectionId === task.id}
-                                                            onChange={() => setDependencySelectionId(task.id)}
-                                                            className="w-4 h-4 text-purple-600 bg-black/40 border-white/10 focus:ring-purple-500 accent-purple-500 cursor-pointer"
-                                                        />
+                                                    <td className="p-3 w-10 text-center sticky left-0 bg-inherit z-10 border-r border-white/[0.05]">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setDependencySelectionId(prev => prev === task.id ? null : task.id)}
+                                                            title="Sélectionner pour gérer ses dépendances"
+                                                            className={`w-4 h-4 rounded-full border transition-all mx-auto flex items-center justify-center ${
+                                                                dependencySelectionId === task.id
+                                                                    ? 'bg-purple-500 border-purple-300 shadow-[0_0_8px_rgba(168,85,247,0.7)]'
+                                                                    : 'border-white/20 hover:border-purple-400 bg-transparent'
+                                                            }`}
+                                                        >
+                                                            {dependencySelectionId === task.id && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                                                        </button>
                                                     </td>
-                                                    <td className="p-4 w-12 text-center sticky left-12 bg-inherit z-10 border-r border-white/5 transition-colors">
+                                                    <td className="p-3 w-11 text-center sticky left-10 bg-inherit z-10 border-r border-white/[0.05]">
                                                         <button
                                                             onClick={() => setSelectedTaskIds(prev => prev.includes(task.id) ? prev.filter(id => id !== task.id) : [...prev, task.id])}
-                                                            className={`w-5 h-5 rounded border transition-all flex items-center justify-center ${isSelected ? 'bg-emerald-500 border-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.3)]' : 'bg-black/20 border-white/5 group-hover/row:border-white/20'}`}
+                                                            className={`w-5 h-5 rounded-md border transition-all flex items-center justify-center mx-auto ${isSelected ? 'bg-cyan-500 border-cyan-400 shadow-[0_0_8px_rgba(6,182,212,0.4)]' : 'bg-black/30 border-white/15 group-hover/row:border-white/35'}`}
                                                         >
                                                             {isSelected && <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="4"><path d="M5 13l4 4L19 7" /></svg>}
                                                         </button>
                                                     </td>
-                                                    <td className="px-4 py-1.5 sticky left-24 bg-inherit z-10 border-r border-white/5 shadow-[2px_0_10px_rgba(0,0,0,0.2)] transition-colors">
+                                                    <td className="px-3 py-1.5 sticky left-[84px] bg-inherit z-10 border-r border-white/[0.05]">
                                                         <div className="flex items-center justify-between gap-2">
-                                                            <div className="flex items-center gap-2 min-w-0">
+                                                            <div className="flex items-center gap-1.5 min-w-0">
                                                                 <button
                                                                     onClick={() => handleOpenEditModal(task)}
-                                                                    className="w-8 h-8 flex items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 hover:bg-indigo-500 hover:text-white transition-all shadow-lg active:scale-90"
-                                                                    title="Éditer la mission"
+                                                                    className="w-7 h-7 flex items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-300 border border-indigo-500/25 opacity-60 group-hover/row:opacity-100 hover:bg-indigo-500 hover:text-white transition-all"
+                                                                    title="Éditer la tâche"
                                                                 >
-                                                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
+                                                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
                                                                 </button>
                                                                 {(task.isScheduled || getTaskSuccessorsRecursive(task.id).some(s => s.isScheduled)) && (
                                                                     <button
                                                                         onClick={() => handleDelier(task.id)}
-                                                                        className="w-8 h-8 flex items-center justify-center rounded-lg bg-red-500/10 text-red-500 border border-red-500/30 hover:bg-red-500 hover:text-white transition-all shadow-lg active:scale-90"
-                                                                        title="Rompre les liens"
+                                                                        className="w-7 h-7 flex items-center justify-center rounded-lg bg-red-500/10 text-red-400 border border-red-500/25 opacity-60 group-hover/row:opacity-100 hover:bg-red-500 hover:text-white transition-all"
+                                                                        title="Délier / réinitialiser cette tâche"
                                                                     >
-                                                                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path><line x1="8" y1="12" x2="16" y2="12"></line></svg>
+                                                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path><line x1="8" y1="12" x2="16" y2="12"></line></svg>
                                                                     </button>
                                                                 )}
                                                                 <div className="flex flex-col min-w-0">
-                                                                    <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest leading-none mb-1">ID-{task.id}</span>
-                                                                    <span className="text-[10px] font-mono font-bold text-slate-400 truncate">{String(task.DISCIPLINE || '').slice(0, 3)}-{String(task.OT || '').slice(-4)}</span>
+                                                                    <span className="text-[10px] font-mono font-black text-slate-300 leading-none">#{task.id}</span>
+                                                                    <span className="text-[9px] font-mono text-slate-500 truncate mt-0.5">{String(task.OT || '—')}</span>
                                                                 </div>
                                                             </div>
-                                                            <div className="flex flex-col items-center gap-1 shrink-0">
+                                                            <div className="flex flex-col items-end gap-0.5 shrink-0">
                                                                 {(() => {
-                                                                    const is24H = task.isScheduled && task.mode === '24H';
+                                                                    const assignedCal = calendars.find(c => c.id === (task.calendarId || defaultCalendarId)) || calendars[0];
+                                                                    const isExplicit = !!task.calendarId;
+                                                                    const is24H = task.isScheduled ? task.mode === '24H' : assignedCal?.mode === '24H';
+                                                                    const badgeLabel = is24H
+                                                                        ? '24H'
+                                                                        : `${assignedCal?.shiftDurationH || 8}h/j`;
+                                                                    const calTitle = assignedCal
+                                                                        ? `${assignedCal.name} (${formatCalendarSummary(assignedCal)})`
+                                                                        : (is24H ? '24H Continu' : 'SHIFT');
                                                                     return (
                                                                         <>
                                                                             <button
-                                                                                onClick={(e) => { e.stopPropagation(); handleToggleMode(task.id); }}
-                                                                                title={is24H ? 'Mode 24H — cliquer pour passer en SHIFT' : 'Mode SHIFT — cliquer pour passer en 24H'}
-                                                                                className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-wider transition-all duration-200 border ${
+                                                                                type="button"
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    if (task.isScheduled) {
+                                                                                        setNotification({
+                                                                                            message: 'Tâche déjà ordonnancée : utilisez « Ordonnancer » pour changer son calendrier et recalculer ses dates.',
+                                                                                            type: 'info',
+                                                                                        });
+                                                                                        setTimeout(() => setNotification(null), 4000);
+                                                                                        return;
+                                                                                    }
+                                                                                    setCalendarPickerTarget({
+                                                                                        taskIds: [task.id],
+                                                                                        title: task['GLOBAL TASKS'] || `Tâche #${task.id}`,
+                                                                                        skippedScheduledCount: 0,
+                                                                                    });
+                                                                                }}
+                                                                                title={task.isScheduled
+                                                                                    ? `Calendrier verrouillé (déjà ordonnancée) : ${calTitle}`
+                                                                                    : `Calendrier : ${calTitle} — Cliquer pour changer`}
+                                                                                className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-wider transition-all border whitespace-nowrap ${
                                                                                     is24H
-                                                                                        ? 'bg-red-500/15 border-red-500/40 text-red-400 hover:bg-red-500/25'
-                                                                                        : 'bg-sky-500/10 border-sky-500/20 text-sky-500 hover:bg-sky-500/20'
+                                                                                        ? 'bg-violet-500/20 border-violet-400/40 text-violet-200'
+                                                                                        : isExplicit
+                                                                                            ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                                                                                            : 'bg-sky-500/10 border-sky-400/25 text-sky-300'
                                                                                 }`}
                                                                             >
-                                                                                {is24H ? '24H' : 'SHIFT'}
+                                                                                {badgeLabel}
                                                                             </button>
                                                                             {task.isScheduled && task.shiftAssignments && task.shiftAssignments.length > 0 && (
                                                                                 <span
-                                                                                    className="text-[7px] font-black text-amber-400 bg-amber-500/10 border border-amber-500/30 px-1 py-0.5 rounded whitespace-nowrap"
-                                                                                    title={`Rotation: ${task.shiftAssignments.map(s => `S${s.shiftIndex}→${s.teamType}`).join(', ')}`}
+                                                                                    className="text-[8px] font-mono font-black text-amber-300"
+                                                                                    title={`Blocs: ${task.shiftAssignments.map(s => `S${s.shiftIndex}→${s.teamType}`).join(', ')}`}
                                                                                 >
-                                                                                    🔄 {task.shiftAssignments.length}×
+                                                                                    {task.shiftAssignments.length}×
                                                                                 </span>
                                                                             )}
                                                                         </>
@@ -4747,15 +5814,15 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                                                             </div>
                                                         </div>
                                                     </td>
-                                                    <td className="px-4 py-1.5 text-center sticky left-[256px] bg-inherit z-10 border-r border-white/10 shadow-[2px_0_10px_rgba(0,0,0,0.2)] transition-colors">
+                                                    <td className="px-2 py-1.5 text-center sticky left-[244px] bg-inherit z-10 border-r border-white/[0.05]">
                                                         <button
                                                             onClick={() => handleToggleKeyEvent(task.id)}
-                                                            className={`w-8 h-8 flex items-center justify-center rounded-full transition-all ${task.isKeyEvent ? 'scale-110 text-amber-400 drop-shadow-[0_0_8px_rgba(251,191,36,0.5)]' : 'text-slate-700 hover:text-slate-500'}`}
+                                                            className={`w-7 h-7 flex items-center justify-center rounded-full mx-auto transition-all ${task.isKeyEvent ? 'scale-110 text-amber-400 drop-shadow-[0_0_8px_rgba(251,191,36,0.6)]' : 'text-slate-600 hover:text-amber-300'}`}
                                                         >
-                                                            <svg width="18" height="18" viewBox="0 0 24 24" fill={task.isKeyEvent ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2.5"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" /></svg>
+                                                            <svg width="16" height="16" viewBox="0 0 24 24" fill={task.isKeyEvent ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2.4"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" /></svg>
                                                         </button>
                                                     </td>
-                                                    <td className={`px-4 py-1.5 text-center sticky left-[356px] bg-inherit ${openDropdownId === task.id ? 'z-[60]' : 'z-10'} border-r border-white/10 shadow-[2px_0_10px_rgba(0,0,0,0.2)] transition-colors`}>
+                                                    <td className={`px-2 py-1.5 text-center sticky left-[320px] bg-inherit ${openDropdownId === task.id ? 'z-[60]' : 'z-10'} border-r border-white/[0.08]`}>
                                                         <div className="relative">
                                                             <button 
                                                                 onClick={(e) => { e.stopPropagation(); setOpenDropdownId(openDropdownId === task.id ? null : task.id); }}
@@ -4792,27 +5859,7 @@ const SchedulingPage: React.FC<SchedulingPageProps> = ({
                             </div>
                         </div>
                     </div>
-                    <div className="w-full relative" ref={resourcePanelRef}>
-                        <ResourceStatusPanel
-                            tasks={tasks}
-                            dailyDurationLimit={dailyDurationLimit}
-                            setDailyDurationLimit={setDailyDurationLimit}
-                            shiftStartTime={shiftStartTime}
-                            setShiftStartTime={setShiftStartTime}
-                            onViewTeamTasks={handleViewTeamTasks}
-                            onRenameTeam={handleRenameTeam}
-                            tagsByTeam={tagsByTeam}
-                            shutdownParams={shutdownParams}
-                        />
-                        <div className="mt-8 flex justify-center w-full">
-                            <button onClick={scrollToTable} title="Remonter au planning" className="px-8 py-3 rounded-xl transition-all duration-300 bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-400 font-bold border border-emerald-500/30 shadow-xl flex items-center gap-3 backdrop-blur-sm group">
-                                <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6 group-hover:-translate-y-1 transition-transform" fill="none" viewBox="0 0 24" stroke="currentColor" strokeWidth={2.5}>
-                                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 10l7-7m0 0l7 7m-7-7v18" />
-                                </svg>
-                                Remonter au planning
-                            </button>
-                        </div>
-                    </div>
+                    )}
                 </main>
             )}
 

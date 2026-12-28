@@ -53,7 +53,7 @@ export const exportTHRReportToPDF = (
             return;
         }
         try {
-            const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
+            const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true });
             const PW = doc.internal.pageSize.getWidth();   // 420mm
             const PH = doc.internal.pageSize.getHeight();  // 297mm
             const M = 20;
@@ -381,14 +381,13 @@ export const exportTHRReportToPDF = (
             Y += familyEntries.length * rowH + 4;
 
             // ── FINAL FOOTER & PAGE NUMBERS ────────────────────────────────────
-            addFooter(doc, PW, PH, M);
-            const pageCount = (doc as any).internal.pages.length - 1;
+            const pageCount = doc.getNumberOfPages();
             for (let i = 2; i <= pageCount; i++) {
                 doc.setPage(i);
+                addFooter(doc, PW, PH, M);
                 doc.setFontSize(7);
                 doc.setTextColor(150, 160, 175);
-                doc.text('Created by PlanneX', M, PH - 8);
-                doc.text(`Page ${i - 1} / ${pageCount - 1}`, PW - M, PH - 8, { align: 'right' });
+                doc.text(`Page ${i} / ${pageCount}`, PW - M, PH - 8.5, { align: 'right' });
             }
 
             resolve(doc);

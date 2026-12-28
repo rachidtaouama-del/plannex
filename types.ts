@@ -6,6 +6,7 @@ export type Page = 'landing' | 'planner' | 'what-is' | 'about' | 'contact' | 'pr
 export interface PDRItem {
   id: string; // Internal id for managing edits
   OT: string | number;
+  otRef?: string | number;
   sparePart: string;
   unite: string;
   type: string;
@@ -90,6 +91,8 @@ export interface SchedulingTaskData extends Record<string, any> {
 
   // Work mode — set in app (not from Excel), default SHIFT
   mode?: 'SHIFT' | '24H';
+  /** Assigned WorkCalendar ID (defaults to project defaultCalendarId) */
+  calendarId?: string;
 
   // Multi-shift rotation assignments (for 24H tasks > MAX_HOURS_PER_DAY)
   shiftAssignments?: Array<{
@@ -126,12 +129,6 @@ export interface SchedulingTaskData extends Record<string, any> {
   // Cost Control & Location Fields
   ZONE?: string;
   COMPANY?: string;
-  Unite?: string;
-  QT?: number;
-  "Prix U"?: number;
-  "Additional Cost"?: number;
-  Latitude?: number | null;
-  Longitude?: number | null;
   "PRICE FOR HH"?: number;
   "MANUAL PRICE"?: number;
   "Scaffolding manual Price"?: number;
@@ -146,8 +143,6 @@ export interface SchedulingTaskData extends Record<string, any> {
   QT?: number;
   "Prix U"?: number;
   "Additional Cost"?: number;
-  Latitude?: number | null;
-  Longitude?: number | null;
   "POSTE DESCRIPTION"?: string;
   "COST_TYPE"?: 'HH' | 'QT' | string; // 'HH' = Heures-Homme × Price U, 'QT' = QT × Price U
   "TASK_COST"?: number;      // (HH or QT) × Price U + Additional Cost
@@ -185,6 +180,57 @@ export interface SchedulingFilters {
   multiDisciplineOnly?: boolean;
 }
 
+export interface CalendarTimeInterval {
+  start: string; // "HH:MM", e.g. "08:00"
+  end: string;   // "HH:MM", e.g. "16:00"
+}
+
+export interface CalendarHoliday {
+  date: string;      // "YYYY-MM-DD"
+  name: string;
+  enabled: boolean;  // true = non-working day (OFF), false = user chose to work this holiday
+  isCustom?: boolean;
+}
+
+export interface CalendarException {
+  date: string;      // "YYYY-MM-DD"
+  name: string;
+  intervals: CalendarTimeInterval[]; // empty = forced OFF day, non-empty = forced working day (e.g. working Saturday)
+}
+
+export type CalendarBreakMode = 'exclude_shift' | 'deduct_fixed' | 'include_continuous';
+
+export interface CalendarBreak {
+  id: string;
+  name: string;
+  start: string; // "HH:MM"
+  end: string;   // "HH:MM"
+  mode: CalendarBreakMode;
+  /** Optional weekday filter (0=Dim..6=Sam). Empty/undefined = all working days. */
+  days?: number[];
+}
+
+export interface WorkCalendar {
+  id: string;
+  name: string;
+  mode: 'SHIFT' | '24H';
+  /** Hours per shift/day (e.g. 8, 10, 12). For SHIFT mode, computed from dailyIntervals & breaks. */
+  shiftDurationH: number;
+  /** JS getDay() indices: 0=Dim, 1=Lun, 2=Mar, 3=Mer, 4=Jeu, 5=Ven, 6=Sam */
+  workingDays: number[];
+  /** Daily working intervals (supports multiple shifts or split shifts) */
+  dailyIntervals: CalendarTimeInterval[];
+  /** Optional breaks inside shifts (lunch, prayer, HSE toolbox) */
+  breaks?: CalendarBreak[];
+  /** Optional per-weekday overrides (e.g. Saturday half-day 08:00-12:00) */
+  dayOverrides?: Record<number, CalendarTimeInterval[]>;
+  holidaysEnabled: boolean;
+  countryCode: string; // e.g. 'MA', 'FR', 'DZ', 'TN', 'BE', 'CH', 'ES', 'SA', 'AE', 'CA', 'US', 'DE', 'GB', 'NONE'
+  holidays: CalendarHoliday[];
+  workingExceptions: CalendarException[];
+  isBuiltIn?: boolean;
+}
+
 export interface SchedulingPageState {
   tasks: SchedulingTaskData[];
   mapTasks?: SchedulingTaskData[];
@@ -193,6 +239,8 @@ export interface SchedulingPageState {
   filters: SchedulingFilters;
   dailyDurationLimit: number;
   shiftStartTime?: string; // e.g. "07:00" — optional for backwards compat
+  calendars?: WorkCalendar[];
+  defaultCalendarId?: string;
 
   evaluationData?: EvaluationData;
   costData?: CompanyCost[];        // Legacy: single-rate COSTE sheet
@@ -310,6 +358,8 @@ export interface Task {
   multiDisciplineId?: string;
   pdrItems?: PDRItem[]; // Attached spare parts
   permitRecords?: PermitRecord[]; // Attached dynamic permits
+  simopsRecords?: SimopsRecord[]; // Attached SIMOPS co-activity records
+  isLeadTaskForOT?: boolean;
 
   // Cost Control & Location Fields
   ZONE?: string;
@@ -318,8 +368,8 @@ export interface Task {
   QT?: number;
   "Prix U"?: number;
   "Additional Cost"?: number;
-  Latitude?: number | null;
-  Longitude?: number | null;
+  Latitude?: number | string | null;
+  Longitude?: number | string | null;
   "PRICE FOR HH"?: number;
   "MANUAL PRICE"?: number;
   "Scaffolding manual Price"?: number;
@@ -343,6 +393,8 @@ export interface ScheduledTask extends Task {
   isExtraTask?: boolean;
   totalCost?: number;
   createdAt?: string;
+  actualStart?: string;
+  actualEnd?: string;
 }
 
 export interface CombustionParams {
@@ -422,6 +474,7 @@ export interface EvaluatedTaskData {
   actualRemainingTime?: number; // Temps restant Réel (h)
   isConfirmed?: boolean;       // Avancement validé par l'utilisateur
   actualManpower?: number;     // Ressources réelles utilisées (éditable dans l'évaluation)
+  actualDuration?: number;     // Durée réelle constatée (h)
 }
 
 export interface OngoingProgress {
@@ -502,6 +555,7 @@ export interface ReportData {
 
 // FIX: Removed corrupted content and defined a proper interface for selected report pages.
 export interface ReportPages {
+  summary?: boolean;
   performanceChart: boolean;
   kpiCards: boolean;
   comparativeAnalysis: boolean;

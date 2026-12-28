@@ -202,7 +202,8 @@ export const MultiShiftModal: React.FC<MultiShiftModalProps> = ({
                 } else {
                     const freshName = getNextAvailableTeamName(
                         [...existingInDisc, ...mintedByDiscipline[tInput.discipline]],
-                        chosenSlots
+                        chosenSlots,
+                        tInput.discipline
                     );
                     chosenSlots.push(freshName);
                     mintedByDiscipline[tInput.discipline].push(freshName);
@@ -365,7 +366,11 @@ export const MultiShiftModal: React.FC<MultiShiftModalProps> = ({
     const handleSlotTeamChange = (slotIdx: number, value: string) => {
         let resolvedName = value;
         if (value === '__NEW_TEAM__') {
-            resolvedName = getNextAvailableTeamName(allExistingTeamsForCurrent, currentSlotTeams);
+            resolvedName = getNextAvailableTeamName(
+                allExistingTeamsForCurrent,
+                currentSlotTeams,
+                currentInput?.discipline
+            );
         }
         applyTeamNameToSlot(slotIdx, resolvedName);
     };
@@ -448,6 +453,12 @@ export const MultiShiftModal: React.FC<MultiShiftModalProps> = ({
                                 <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-indigo-400">
                                     Mode 24H / Continu — Alternance
                                 </p>
+                                {currentInput.discipline && (
+                                    <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 shadow-sm">
+                                        <span>🏷️ Discipline :</span>
+                                        <span className="text-white">{currentInput.discipline}</span>
+                                    </span>
+                                )}
                                 {taskInputs.length > 1 && (
                                     <span className={`text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md border ${
                                         relation === 'SS'
@@ -459,10 +470,10 @@ export const MultiShiftModal: React.FC<MultiShiftModalProps> = ({
                                 )}
                             </div>
                             <h2 className="text-lg font-black text-white leading-tight mt-0.5">
-                                Rotation Multi-Équipes & Disponibilités
+                                Rotation Multi-Équipes &amp; Disponibilités
                             </h2>
-                            <p className="text-xs text-slate-400 mt-0.5 truncate">
-                                {currentInput.discipline} — {currentInput.taskName}
+                            <p className="text-xs text-slate-300 font-semibold mt-0.5 truncate">
+                                {currentInput.taskName}
                             </p>
                         </div>
                     </div>
@@ -585,7 +596,8 @@ export const MultiShiftModal: React.FC<MultiShiftModalProps> = ({
                             const isExisting = allExistingTeamsForCurrent.includes(selectedTeam);
                             const nextSuggestedNew = getNextAvailableTeamName(
                                 allExistingTeamsForCurrent,
-                                currentSlotTeams.filter((_, i) => i !== slotIdx)
+                                currentSlotTeams.filter((_, i) => i !== slotIdx),
+                                currentInput.discipline
                             );
 
                             return (
@@ -597,10 +609,17 @@ export const MultiShiftModal: React.FC<MultiShiftModalProps> = ({
                                             : 'bg-slate-900/70 border-white/[0.08]'
                                     }`}
                                 >
-                                    <div className="flex items-center justify-between mb-2">
-                                        <span className="text-[11px] font-black text-white uppercase tracking-wider">
-                                            Slot {slotIdx + 1} {slotIdx === 0 ? '(Jour)' : slotIdx === 1 ? '(Relève / Nuit)' : `(Relève ${slotIdx + 1})`}
-                                        </span>
+                                    <div className="flex items-center justify-between gap-2 mb-2">
+                                        <div className="flex items-center gap-2 min-w-0">
+                                            <span className="text-[11px] font-black text-white uppercase tracking-wider shrink-0">
+                                                Slot {slotIdx + 1} {slotIdx === 0 ? '(Jour)' : slotIdx === 1 ? '(Relève / Nuit)' : `(Relève ${slotIdx + 1})`}
+                                            </span>
+                                            {currentInput.discipline && (
+                                                <span className="text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 truncate">
+                                                    {currentInput.discipline}
+                                                </span>
+                                            )}
+                                        </div>
                                         <span className="text-[9px] font-mono text-slate-400 bg-white/[0.05] px-2 py-0.5 rounded-md truncate max-w-[110px]" title={shiftNums}>
                                             {shiftNums}
                                         </span>
@@ -619,7 +638,7 @@ export const MultiShiftModal: React.FC<MultiShiftModalProps> = ({
                                                     e.stopPropagation();
                                                 }}
                                                 className="flex-1 bg-slate-950 border border-indigo-400 rounded-xl px-3 py-2 text-xs text-white font-bold focus:outline-none"
-                                                placeholder="Ex: FUM 3..."
+                                                placeholder={`Ex: ${currentInput.discipline || 'Mécanique'} EQ${slotIdx + 1}...`}
                                             />
                                             <button
                                                 type="button"
@@ -650,8 +669,8 @@ export const MultiShiftModal: React.FC<MultiShiftModalProps> = ({
                                                     .filter(a => {
                                                         const isUsedInOtherSlot = currentSlotTeams.some((t, i) => i !== slotIdx && t === a.teamType);
                                                         if (isUsedInOtherSlot) return false;
-                                                        // Only show 100% free teams (or the currently selected team if user forced it via AllTeamsStatusModal)
-                                                        return a.status === 'free' || a.teamType === selectedTeam;
+                                                        // Only show 100% free teams with exact matching manpower (or currently selected team if explicitly forced)
+                                                        return (a.status === 'free' && a.manpowerMatch) || a.teamType === selectedTeam;
                                                     })
                                                     .map(a => {
                                                         const icon = a.status === 'free' ? (a.manpowerMatch ? '⭐' : '✅') : '❌';
@@ -978,6 +997,8 @@ export const MultiShiftModal: React.FC<MultiShiftModalProps> = ({
                 shiftStartTime="08:00"
                 shutdownStart={shutdownStart}
                 shutdownEnd={shutdownEnd}
+                requiredManpowerPerDiscipline={{ [currentInput.discipline]: currentInput.taskManpower }}
+                targetTaskSummary={`${currentInput.taskName} · ${currentInput.taskDuration}h · ${currentInput.taskManpower}p`}
                 rotationMode={{
                     discipline: currentInput.discipline,
                     slotCount: currentActiveSlotCount,

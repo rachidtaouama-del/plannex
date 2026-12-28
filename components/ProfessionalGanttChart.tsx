@@ -555,23 +555,44 @@ export const ProfessionalGanttChart = forwardRef<GanttHandle, ProfessionalGanttC
         return (
             <div
                 key={key}
-                className={`flex group/row border-b ${isDark ? 'border-white/[0.04]' : 'border-slate-100'} ${isSelected ? (isDark ? 'bg-indigo-500/10' : 'bg-indigo-50') : (isDark ? 'hover:bg-white/[0.025]' : 'hover:bg-slate-50')}`}
+                className={`flex group/row border-b ${isDark ? 'border-white/[0.04]' : 'border-slate-100'} ${isSelected ? (isDark ? 'bg-emerald-500/10' : 'bg-emerald-50') : (isDark ? 'hover:bg-white/[0.025]' : 'hover:bg-slate-50')}`}
                 style={{ height: ROW_HEIGHT }}
             >
-                <div className="px-4 flex items-center py-2 border-r border-white/5 relative flex-shrink-0" style={{ width: LEFT_COL }}>
+                <div className="px-4 flex items-center py-2 border-r border-white/[0.06] relative flex-shrink-0" style={{ width: LEFT_COL }}>
                     {onTaskBlockSequenceChange && isFamily && (
-                        <input type="checkbox" checked={isSelected} onChange={() => handleCheckboxChange(item.id, row.groupName)}
-                            className="w-3.5 h-3.5 rounded border-white/10 bg-white/5 text-indigo-500 focus:ring-indigo-500 mr-3 flex-shrink-0" />
+                        <button
+                            type="button"
+                            onClick={() => handleCheckboxChange(item.id, row.groupName)}
+                            aria-pressed={isSelected}
+                            className={`w-4 h-4 rounded-md border flex items-center justify-center mr-3 flex-shrink-0 transition-all ${
+                                isSelected
+                                    ? 'bg-emerald-500 border-emerald-400 text-slate-950 shadow-[0_0_8px_rgba(16,185,129,0.45)]'
+                                    : isDark
+                                      ? 'bg-[#0a1226] border-white/20 hover:border-emerald-400/60'
+                                      : 'bg-white border-slate-300 hover:border-emerald-500'
+                            }`}
+                        >
+                            {isSelected && (
+                                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4">
+                                    <path d="M20 6 9 17l-5-5" />
+                                </svg>
+                            )}
+                        </button>
                     )}
-                    {isSelected && <div className="absolute left-0 top-1.5 bottom-1.5 w-0.5 bg-indigo-500 ring-2 ring-indigo-500/20"></div>}
+                    {isSelected && <div className="absolute left-0 top-1.5 bottom-1.5 w-0.5 bg-emerald-400 ring-2 ring-emerald-500/20"></div>}
                     <div className="flex-1 overflow-hidden flex flex-col justify-center gap-0.5">
                         <div className={`font-bold text-[11px] leading-tight truncate ${isDark ? 'text-slate-100' : 'text-slate-900'}`} title={item.label}>
                             {item.label}
                         </div>
-                        <div className={`text-[9px] font-medium tracking-wide uppercase truncate ${isDark ? 'text-slate-500' : 'text-slate-500'} flex items-center gap-1.5`}>
+                        <div className={`text-[9px] font-medium tracking-wide uppercase truncate ${isDark ? 'text-slate-400' : 'text-slate-500'} flex items-center gap-1.5`}>
                             <span className="truncate">{item.equipment}</span>
+                            {item.durationHours > 0 && (
+                                <span className="flex-shrink-0 bg-white/[0.06] text-slate-200 px-1.5 py-0.5 rounded border border-white/10 font-mono font-bold text-[8px]">
+                                    {item.durationHours.toFixed(0)}h
+                                </span>
+                            )}
                             {item.manpower > 0 && (
-                                <span className="flex-shrink-0 flex items-center gap-1 bg-indigo-500/15 text-indigo-400 px-1.5 py-0.5 rounded border border-indigo-500/20 font-black text-[7.5px]">
+                                <span className="flex-shrink-0 flex items-center gap-1 bg-cyan-500/15 text-cyan-300 px-1.5 py-0.5 rounded border border-cyan-500/25 font-black text-[8px]">
                                     <svg xmlns="http://www.w3.org/2000/svg" className="h-2.5 w-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg>
                                     {item.manpower}
                                 </span>
@@ -643,7 +664,7 @@ export const ProfessionalGanttChart = forwardRef<GanttHandle, ProfessionalGanttC
         onTaskBlockSequenceChange, selectedFamily]);
 
     return (
-        <div className={`font-sans text-xs overflow-hidden relative ${isDark ? 'bg-[#0a0f1e] text-slate-200' : 'bg-white text-slate-800'}`}>
+        <div className={`h-full flex flex-col font-sans text-xs overflow-hidden relative ${isDark ? 'bg-[#0a0f1e] text-slate-200' : 'bg-white text-slate-800'}`}>
             {/* Tooltip */}
             {hoveredTask && isHoverDetailsEnabled && (
                 <div
@@ -707,8 +728,7 @@ export const ProfessionalGanttChart = forwardRef<GanttHandle, ProfessionalGanttC
             {/* Scrollable Chart Body — virtual scroll container */}
             <div
                 ref={scrollContainerRef}
-                className="overflow-y-auto overflow-x-hidden relative h-full flex-1"
-                style={{ height: '100%' }}
+                className="overflow-y-auto overflow-x-hidden relative flex-1 min-h-0 custom-scrollbar"
             >
                 {/* Background grid */}
                 <div className="absolute top-0 bottom-0 right-0 z-0 pointer-events-none" style={{ left: LEFT_COL }}>

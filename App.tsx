@@ -76,6 +76,9 @@ const saveProjectSession = (projectId: string, results: any, params: any, schedu
       schedulingState: schedulingState ? {
         shutdownParams: schedulingState.shutdownParams,
         dailyDurationLimit: schedulingState.dailyDurationLimit,
+        shiftStartTime: schedulingState.shiftStartTime,
+        calendars: schedulingState.calendars,
+        defaultCalendarId: schedulingState.defaultCalendarId,
         simopsRecords: schedulingState.simopsRecords || [],
         costHubEntries: schedulingState.costHubEntries || [],
         scaffoldingRecords: schedulingState.scaffoldingRecords || [],
@@ -106,6 +109,9 @@ const saveProjectSession = (projectId: string, results: any, params: any, schedu
         schedulingState: schedulingState ? {
           shutdownParams: schedulingState.shutdownParams,
           dailyDurationLimit: schedulingState.dailyDurationLimit,
+          shiftStartTime: schedulingState.shiftStartTime,
+          calendars: schedulingState.calendars,
+          defaultCalendarId: schedulingState.defaultCalendarId,
           simopsRecords: schedulingState.simopsRecords || [],
           costHubEntries: schedulingState.costHubEntries || [],
           scaffoldingRecords: schedulingState.scaffoldingRecords || [],
@@ -528,7 +534,7 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
   const [schedulingResults, setSchedulingResults] = useState<CalculationResults | null>(null);
   const [schedulingParams, setSchedulingParams] = useState<AppParameters | null>(null);
   const [schedulingState, setSchedulingState] = useState<SchedulingPageState | null>(null);
-  const [schedulingStep, setSchedulingStep] = useState<'dashboard' | 'scheduling' | undefined>(undefined);
+  const [schedulingStep, setSchedulingStep] = useState<'setup' | 'dashboard' | 'scheduling' | 'readiness' | 'pdr' | undefined>(undefined);
 
   const [evaluationData, setEvaluationData] = useState<EvaluationData | null>(null);
   const [hotReviewState, setHotReviewState] = useState<HotReviewState>(initialHotReviewState);
@@ -951,8 +957,8 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
   // Stable save handler for HotExecutionReview
   const handleSaveProjectStable = useCallback(() => handleManualSave(false), [handleManualSave]);
 
-  // Stable portal navigation
-  const handleNavigateToPortal = useCallback(() => handleSetPage('admin_dashboard'), [handleSetPage]);
+  // Stable portal navigation (direct to Project Hub)
+  const handleNavigateToPortal = useCallback(() => handleSetPage('project_hub'), [handleSetPage]);
   const handleNavigateToReadiness = useCallback(() => {
     setSchedulingStep('readiness' as any);
     setActivePage('scheduling');
@@ -983,13 +989,14 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
       onNavigateToReadiness: handleNavigateToReadiness,
       onNavigateToWhatIf: handleNavigateToWhatIf,
       onNavigateToAICopilot: handleNavigateToAICopilot,
+      onNavigatePage: (targetPage: 'live_navigation' | 'data_management') => handleSetPage(targetPage),
     };
   }, [
     schedulingResults, schedulingParams, schedulingState?.handlingRecords, schedulingState?.permitRecords, isColdStopFlow,
     customCriticalPaths, setCustomCriticalPaths,
     handleNavigateToTeamView, handleNavigateToEvaluationView, handleNavigateToHotReview,
     handleBackToScheduling, handleNavigateToPortal, handleNavigateToDashboard,
-    handleNavigateToReadiness, handleNavigateToWhatIf, handleNavigateToAICopilot,
+    handleNavigateToReadiness, handleNavigateToWhatIf, handleNavigateToAICopilot, handleSetPage,
   ]);
 
   const renderPlannerPage = () => {
@@ -1036,8 +1043,9 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
         return isAuthenticated ? <SchedulingPage
           onBack={handleSchedulingBack}
           onNavigateToPortal={() => {
-            handleSetPage('admin_dashboard');
+            handleSetPage('project_hub');
           }}
+          onNavigatePage={(targetPage) => handleSetPage(targetPage)}
           onFinishedScheduling={handleFinishedScheduling}
           onStateChange={handleSetSchedulingState}
           onSaveProject={() => handleManualSave(false)}
@@ -1049,6 +1057,7 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
           setFilters={setSchedulingFilters}
           evaluationData={evaluationData}
           setEvaluationData={handleSetEvaluationData}
+          projectId={activeProject?.id}
           projectName={activeProject?.name}
         /> : <LandingPage onEnterApp={handleEnterApp} setPage={handleSetPage} />;
       case 'planner':
@@ -1077,15 +1086,15 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
           </div>
         ) : <LandingPage onEnterApp={handleEnterApp} setPage={handleSetPage} />;
       case 'admin_dashboard':
-        return isAuthenticated ? <AdminDashboard currentUserRole={currentUser?.role} username={(licenseSession as any)?.username || currentUser?.firstName || currentUser?.username} onNavigateToUserManagement={() => handleSetPage('user_management')} onNavigateToProjectHub={() => handleSetPage('project_hub')} /> : <LandingPage onEnterApp={handleEnterApp} setPage={handleSetPage} />;
       case 'project_hub':
         return isAuthenticated ? (
           <ProjectHub
             userId={String(currentUser?.id || '')}
+            onNavigateToUserManagement={currentUser?.role === 'admin' ? () => handleSetPage('user_management') : undefined}
             onBack={() => {
-              handleSetPage('admin_dashboard');
+              handleSetPage('project_hub');
             }}
-            onEnterProject={async (project) => {
+            onEnterProject={async (project, options) => {
               setActiveProject(project);
 
               // We prioritize Supabase (cloud source-of-truth) over localStorage to prevent stale cache issues
@@ -1281,6 +1290,17 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
                   // Cost fields are now persisted directly on ScheduledTask objects (since v1.2.41),
                   // so no recalculation is needed here.
 
+                  if (!restoredState.shutdownParams && saved.params?.shutdownStart && saved.params?.shutdownEnd) {
+                    restoredState.shutdownParams = {
+                      shutdownStart: saved.params.shutdownStart,
+                      shutdownEnd: saved.params.shutdownEnd,
+                      consignation: saved.params.consignation ?? 30,
+                      deconsignation: saved.params.deconsignation ?? 30,
+                      combustion: saved.params.combustion ?? 30,
+                      workingHoursPerDay: saved.params.workingHoursPerDay ?? 24,
+                    };
+                  }
+
                   setSchedulingState(restoredState);
                 } else if (saved.results?.scheduledTasks?.length > 0) {
                   // Very old session: no schedulingState saved at all — synthesize a minimal one from results
@@ -1361,6 +1381,14 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
                   });
                   setSchedulingState({
                     tasks: reconstructedTasks,
+                    shutdownParams: saved.params?.shutdownStart && saved.params?.shutdownEnd ? {
+                      shutdownStart: saved.params.shutdownStart,
+                      shutdownEnd: saved.params.shutdownEnd,
+                      consignation: saved.params.consignation ?? 30,
+                      deconsignation: saved.params.deconsignation ?? 30,
+                      combustion: saved.params.combustion ?? 30,
+                      workingHoursPerDay: saved.params.workingHoursPerDay ?? 24,
+                    } : null,
                     pdrItems: [],
                     simopsRecords: [],
                     costHubEntries: [],
@@ -1374,15 +1402,20 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
                 setCustomCriticalPaths([]);
                 setIsScratchMode(project.mode === 'libre');
                 setIsColdStopFlow(true);
-                setActivePage('planner');
-                setPlannerSubPage('dashboard');
+                if (options?.openSetup) {
+                  setSchedulingStep('setup');
+                  handleSetPage('scheduling');
+                } else {
+                  setSchedulingStep('dashboard');
+                  handleSetPage('scheduling');
+                }
               } else {
                 // Not yet finalized — load intermediate draft (localStorage first, then cloud)
                 const draft = loadProjectDraft(project.id) || cloudDraft;
                 setSchedulingState(draft);
                 setIsScratchMode(project.mode === 'libre');
                 setIsColdStopFlow(true);
-                setSchedulingStep(undefined);
+                setSchedulingStep(options?.openSetup ? 'setup' : (draft?.shutdownParams ? 'dashboard' : undefined));
                 if (!draft) {
                   setSchedulingResults(null);
                   setSchedulingParams(null);
@@ -1394,7 +1427,7 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
           />
         ) : <LandingPage onEnterApp={handleEnterApp} setPage={handleSetPage} />;
       case 'user_management':
-        return isAuthenticated && currentUser?.role === 'admin' ? <UserManagementPage onBack={() => handleSetPage('admin_dashboard')} /> : <LandingPage onEnterApp={handleEnterApp} setPage={handleSetPage} />;
+        return isAuthenticated && currentUser?.role === 'admin' ? <UserManagementPage onBack={() => handleSetPage('project_hub')} /> : <LandingPage onEnterApp={handleEnterApp} setPage={handleSetPage} />;
       case 'what-is': return <WhatIsPlanex />;
       case 'about': return <AboutUs />;
       case 'contact': return <ContactUs />;
@@ -1716,9 +1749,16 @@ const App: React.FC<{ licenseSession: LicenseSession; onLicenseLogout?: () => vo
         return (
           <LiveNavigationPage
             tasks={schedulingState?.tasks || []}
+            projectId={activeProject?.id}
+            projectName={activeProject?.name}
             onBack={() => {
-              setSchedulingStep('dashboard');
-              handleSetPage('scheduling');
+              if (schedulingResults) {
+                setPlannerSubPage('dashboard');
+                setActivePage('planner');
+              } else {
+                setSchedulingStep('dashboard');
+                handleSetPage('scheduling');
+              }
             }}
           />
         );
